@@ -39,7 +39,7 @@ const maxCodexRequestBytes = 2 << 20
 // Model implements Responses inference with explicit conversation input.
 type Model struct {
 	session         *Session
-	local           *LocalProxy
+	endpoint        *responsesEndpoint
 	inference       client
 	name            string
 	prompt          string
@@ -80,15 +80,15 @@ func newResponsesModel(name, prompt, reasoningEffort string) (*Model, error) {
 }
 
 func (m *Model) provider() string {
-	if m.local != nil {
-		return m.local.backend
+	if m.endpoint != nil {
+		return m.endpoint.backend
 	}
 	return "codex-oauth"
 }
 
 func (m *Model) traceTurn(operation string) string {
-	if m.local != nil {
-		return m.local.backend + "." + operation
+	if m.endpoint != nil {
+		return m.endpoint.backend + "." + operation
 	}
 	return "codex." + operation
 }
@@ -172,7 +172,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	var routing *turnRouting
 	var shellDisabled bool
 	req := map[string]any{"model": m.name, "stream": true, "instructions": m.prompt}
-	if m.local == nil {
+	if m.endpoint == nil {
 		sessionID, resolveErr := conversation.SessionID(ctx)
 		if resolveErr != nil {
 			shellDisabled = resolveErr != conversation.ErrNoSessionIDScope
@@ -184,11 +184,14 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		req["text"] = map[string]string{"verbosity": "low"}
 		req["include"] = []string{"reasoning.encrypted_content"}
 	}
+	if m.endpoint != nil && m.endpoint.backend == arkPlanBackend {
+		req["store"] = false
+	}
 	reasoning := map[string]string{}
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	if m.local == nil && conversation.HasReasoningSummarySink(ctx) {
+	if (m.endpoint == nil || m.endpoint.backend == arkPlanBackend) && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -213,7 +216,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if len(functions) != 0 {
 			req["tools"] = functions
-			if m.local != nil {
+			if m.endpoint != nil {
 				req["tool_choice"] = "auto"
 			}
 		}
@@ -259,7 +262,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
 		// A local proxy is a passive source of the standard Responses summary
 		// fields. Do not request summaries from the proxy or read raw reasoning.
-		if reasoning["summary"] != "" || (m.local != nil && conversation.HasReasoningSummarySink(ctx)) {
+		if reasoning["summary"] != "" || (m.endpoint != nil && conversation.HasReasoningSummarySink(ctx)) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
 		}
@@ -335,17 +338,20 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			switch item.Type {
 			case "function_call":
 				item.CallID = ids.Add(item.CallID)
-				if m.local != nil {
+				if m.endpoint != nil {
 					item = responseItem{Type: item.Type, CallID: item.CallID, Name: item.Name, Arguments: item.Arguments, Status: item.Status}
 				}
 				wireIDs = append(wireIDs, item.CallID)
 				input = append(input, item)
 			case "reasoning":
-				if m.local == nil {
+				if m.endpoint == nil {
 					input = append(input, item)
+				} else if m.endpoint.backend == arkPlanBackend && item.EncryptedContent != "" {
+					// Carry provider-issued opaque continuation state, not raw reasoning text.
+					input = append(input, responseItem{Type: "reasoning", EncryptedContent: item.EncryptedContent, Summary: json.RawMessage("[]")})
 				}
 			case "message":
-				if m.local != nil {
+				if m.endpoint != nil {
 					item = responseItem{Type: item.Type, Role: item.Role, Content: item.Content, Status: item.Status}
 				}
 				input = append(input, item)
@@ -527,11 +533,10 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 
 func (m *Model) completeRound(ctx context.Context, b []byte, options responseOptions, validate func(completion) error) (result completion, err error) {
 	var cred credentials
-	options.local = m.local != nil
-	if options.local {
-		options.proxyBackend = m.local.backend
+	if m.endpoint != nil {
+		options.backend = m.endpoint.backend
 	}
-	if !options.local {
+	if options.backend == "" {
 		cred, err = m.session.credentials(ctx)
 		if err != nil {
 			return completion{}, err
@@ -552,11 +557,15 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	phase := "request"
 	var requestReason string
 	var attempt *servicelog.InferenceAttempt
-	if options.local {
+	if options.backend != "" {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
+				if options.backend == arkPlanBackend {
+					err = fmt.Errorf("invalid or incomplete Ark Agent Plan response: %s", reason)
+					return
+				}
 				protocol := ErrLocalProxyProtocol
-				if options.proxyBackend == aProxyBackend {
+				if options.backend == aProxyBackend {
 					protocol = ErrAProxyProtocol
 				}
 				wrapped := fmt.Errorf("%w: %s", protocol, reason)
@@ -607,10 +616,10 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	attempt = servicelog.StartInference(dispatch, m.provider(), operation, m.name, len(b), options.imageCount)
 	options.attempt = attempt
 	var resp *http.Response
-	if options.local {
+	if options.backend != "" {
 		requestCtx, cancel := localInferenceRequestContext(dispatch)
 		defer cancel()
-		resp, err = m.local.request(requestCtx, http.MethodPost, "/responses", "text/event-stream", bytes.NewReader(b))
+		resp, err = m.endpoint.request(requestCtx, http.MethodPost, "/responses", "text/event-stream", bytes.NewReader(b))
 		if err != nil {
 			return completion{}, err
 		}
@@ -872,8 +881,7 @@ type turnRouting struct {
 }
 
 type responseOptions struct {
-	local               bool
-	proxyBackend        string
+	backend             string // empty for Codex OAuth
 	routing             *turnRouting
 	imageCount          int
 	operation           string
@@ -885,14 +893,14 @@ type responseOptions struct {
 }
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
-	if o.local {
+	if o.backend != "" {
 		return cause
 	}
 	return model.WithProviderDiagnostic(cause, data, readErr, limit)
 }
 
 func (o responseOptions) classifyError(status int, codes ...string) error {
-	if !o.local {
+	if o.backend == "" {
 		return classifyError(status, codes...)
 	}
 	if slices.Contains(codes, "model_not_found") {
@@ -903,7 +911,7 @@ func (o responseOptions) classifyError(status int, codes ...string) error {
 
 func (o responseOptions) streamFailure(cause error, data string, ev streamEvent) error {
 	if len(data) > maxSSEEventBytes {
-		if o.local {
+		if o.backend != "" {
 			return cause
 		}
 		return model.WithProviderEventDiagnostic(cause, data, "", maxSSEEventBytes)
@@ -911,7 +919,10 @@ func (o responseOptions) streamFailure(cause error, data string, ev streamEvent)
 	if !jsontext.Value(data).IsValid() {
 		return fmt.Errorf("%w: provider diagnostic omitted (invalid or ambiguous event JSON)", cause)
 	}
-	if o.local {
+	if o.backend == arkPlanBackend {
+		return cause
+	}
+	if o.backend != "" {
 		return localProxyFailed(cause, ev)
 	}
 	return model.WithProviderEventDiagnostic(cause, data, streamFailureMessage(ev), maxSSEEventBytes)
@@ -941,19 +952,16 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			cause := &model.ImageInputUnsupportedError{Summary: options.compaction}
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 		}
-		if !options.local && options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+		if (options.backend == "" || options.backend == arkPlanBackend) && options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
-		if options.local {
-			backend := options.proxyBackend
-			if backend == aProxyBackend && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		if options.backend != "" {
+			if options.backend == aProxyBackend && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 				return completion{}, ErrProxyAuthentication
 			}
-			if backend == "" {
-				backend = xProxyBackend
-			}
-			return completion{}, fmt.Errorf("%s inference HTTP %d", backend, resp.StatusCode)
+
+			return completion{}, fmt.Errorf("%s inference HTTP %d", options.backend, resp.StatusCode)
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
@@ -1173,10 +1181,10 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
-			if options.local && ev.Type != "response.completed" {
+			if options.backend != "" && ev.Type != "response.completed" {
 				continue
 			}
-			if ev.Response.Status != "completed" && (options.local || options.compaction || ev.Response.Status != "") {
+			if ev.Response.Status != "completed" && (options.backend != "" || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
 					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
 				}
@@ -1192,7 +1200,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				output:    ev.Response.Output,
 				completed: ev.Response.Status == "completed" && !refused && jsontext.Value(data).IsValid(),
 			}
-			if (options.local || options.operation == "model.compaction") && !result.completed {
+			if (options.backend != "" || options.operation == "model.compaction") && !result.completed {
 				return completion{}, sseInvalidEvent
 			}
 			text, err := completedText(result.output, options.compaction)

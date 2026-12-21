@@ -96,7 +96,7 @@ model:
 
 ## 模型思考等级
 
-`model`、`summary_model`、`memory_model` 的 `reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
+`model`、`summary_model`、`memory_model` 的 `reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 和方舟套餐发送 `reasoning.effort`；OpenAI-compatible 仍发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
 
 ```yaml
 model:
@@ -180,7 +180,7 @@ Telegram 和飞书都以 💭 标记思考摘要。记忆工具进度显示为�
 | --- | --- |
 | `codex-oauth` | 可在模型请求结束前发布已完成的 `summary_text` part，并对重复事件去重。本仓库的 OAuth 协议夹具覆盖摘要事件和完成响应，OpenAI 公开契约定义 `reasoning.summary`。 [OpenAI 推理摘要](https://developers.openai.com/api/docs/guides/reasoning#reasoning-summaries) |
 | `google-gemini` | 对已知思考模型请求 `includeThoughts`；无论是否主动请求，均拼接返回流中标记 `thought: true` 的文本。模型按可用性返回。 [Gemini 思考摘要](https://ai.google.dev/gemini-api/docs/generate-content/thinking#summaries) |
-| `ark-agent-plan` | 专属端点沿用通用方舟 Chat API 的 `reasoning_content` 语义仅为推断，并非已确认的面向用户公开摘要契约；默认不展示该字段，待该端点明确提供公开摘要后再接入。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/docs/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
+| `ark-agent-plan` | 套餐推理固定使用 `/api/plan/v3/responses`，不回退到 Chat Completions；目录和用量继续使用 IAM。需要展示时请求公开摘要，仅显示 `summary_text`，不把 `reasoning_text` 当作摘要；上游未提供公开摘要则不展示。 [方舟 Agent Plan Responses 接入](https://docs.volcengine.com/docs/82379/2556054) |
 | `x-proxy` | 被动读取标准 Responses 已完成的摘要事件与完成响应的 `reasoning.summary` 中的 `summary_text`，不改变请求参数。同一请求按条目和 part 索引去重。没有标准公开摘要就不展示；不读取原始推理或代理自定义字段。已用合成流验证，未验证生产代理版本是否返回这些事件。 |
 | `openai-compatible` | 通用 Chat Completions 没有统一的公开思考文本扩展契约。 |
 | `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由及网关自定义字段的可展示性未确认，不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |

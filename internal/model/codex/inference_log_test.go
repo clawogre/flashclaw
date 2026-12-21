@@ -50,7 +50,7 @@ func TestInferenceLogSeparatesInterruptedAndCompletedStreams(t *testing.T) {
 		read := func(body io.Reader) error {
 			attempt := servicelog.StartInference(ctx, "x-proxy", "model.complete", "fixture-model", 123, 0)
 			attempt.HTTP(200)
-			_, err := readCompletion(body, responseOptions{local: true, attempt: attempt})
+			_, err := readCompletion(body, responseOptions{backend: xProxyBackend, attempt: attempt})
 			phase := ""
 			if err != nil {
 				phase = "stream"

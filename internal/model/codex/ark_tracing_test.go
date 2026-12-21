@@ -1,4 +1,4 @@
-package model
+package codex
 
 import (
 	"bytes"
@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/tracing"
 )
 
@@ -26,7 +28,7 @@ func TestArkInferenceContentTracing(t *testing.T) {
 		name, response string
 		status         int
 	}{
-		{"success", " \n" + `{"choices":[{"message":{"role":"assistant","content":"fixture reply"}}]}` + "\n", http.StatusOK},
+		{"success", `data: {"type":"response.completed","response":{"status":"completed","model":"returned-alias","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture reply"}]}]}}` + "\n\n", http.StatusOK},
 		{"upstream error", `{"error":{"message":"private fixture response"}}`, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,8 +94,10 @@ func TestArkInferenceContentTracing(t *testing.T) {
 			closeRecorder := sync.OnceFunc(recorder.Close)
 			t.Cleanup(closeRecorder)
 
-			backend, err := NewArkPlanInference("fixture-model", apiKey, testPrompt, inference)
+			backend, err := NewArkPlanModel("fixture-model", "fixture prompt", "max", apiKey)
 			require.NoError(t, err)
+			require.Equal(t, model.InferenceRequestTimeout, backend.endpoint.http.Timeout)
+			backend.endpoint.http.Transport = inference.Transport
 			ctx, turn := tracing.StartTurn(recorder.Context(t.Context()), "chat", "fixture-ark-turn")
 			reply, err := backend.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture input"}})
 			turn.End(err)
@@ -103,7 +107,7 @@ func TestArkInferenceContentTracing(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "fixture reply", reply)
 			} else {
-				require.EqualError(t, err, "model HTTP status 503")
+				require.EqualError(t, err, "ark-agent-plan inference HTTP 503")
 			}
 			require.NotEmpty(t, sent)
 			require.Len(t, generations, 1)
@@ -112,9 +116,15 @@ func TestArkInferenceContentTracing(t *testing.T) {
 			assert.Equal(t, string(sent), fields["langfuse.observation.input"])
 			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_request_gzip_base64")
 			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_response_gzip_base64")
-			var output string
-			require.NoError(t, json.Unmarshal([]byte(fields["langfuse.observation.output"]), &output))
-			assert.Equal(t, tc.response, output)
+			output := fields["langfuse.observation.output"]
+			if tc.status == 200 {
+				require.Contains(t, output, "fixture reply")
+			} else {
+				var raw string
+				require.NoError(t, json.Unmarshal([]byte(output), &raw))
+				require.Equal(t, strings.TrimSpace(tc.response), strings.TrimSpace(raw))
+			}
+
 		})
 	}
 }
