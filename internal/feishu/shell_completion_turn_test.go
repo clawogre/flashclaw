@@ -89,7 +89,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			)
 			silent := tc.silentReason != ""
 			terminal := turnprogress.SilentCompletionLine(tc.silentReason)
-			var calls, posts, cards, edits, silentDisplays, notices atomic.Int32
+			var calls, posts, cards, terminalEdits, silentDisplays, notices atomic.Int32
 			checkTerminal := func(markdown string) {
 				if assert.True(t, strings.HasSuffix(markdown, terminal), "missing terminal reason") {
 					silentDisplays.Add(1)
@@ -112,8 +112,6 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
 					if req.Method == http.MethodPatch {
-						edits.Add(1)
-						assert.True(t, silent && !tc.overflow)
 						assert.Equal(t, "/open-apis/im/v1/messages/"+exitCardID, req.URL.Path)
 						var patch map[string]string
 						if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
@@ -122,7 +120,13 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						markdown, ok := checkProgressCardBody(t, patch["content"])
 						assert.True(t, ok)
 						assert.Contains(t, markdown, exitLine)
-						checkTerminal(markdown)
+						// Tool activity can refresh the original card before the
+						// terminal reason arrives. Count terminal edits separately.
+						if silent && strings.Contains(markdown, terminal) {
+							assert.False(t, tc.overflow)
+							terminalEdits.Add(1)
+							checkTerminal(markdown)
+						}
 						return tickerFixtureResponse(`{"code":0}`), nil
 					}
 					assert.Equal(t, http.MethodPost, req.Method)
@@ -139,10 +143,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						assert.True(t, ok)
 						if card == 1 {
 							assert.Contains(t, markdown, exitLine)
-							if silent && !tc.visibleCard && !strings.HasSuffix(markdown, exitLine) {
+							if silent && strings.Contains(markdown, terminal) {
+								assert.False(t, tc.visibleCard)
 								checkTerminal(markdown)
-							} else {
-								assert.True(t, strings.HasSuffix(markdown, exitLine))
 							}
 						} else {
 							assert.True(t, tc.overflow)
@@ -342,9 +345,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 				assert.EqualValues(t, 1, silentDisplays.Load())
 			}
 			if !silent || tc.overflow {
-				assert.Zero(t, edits.Load())
+				assert.Zero(t, terminalEdits.Load())
 			} else if tc.visibleCard {
-				assert.EqualValues(t, 1, edits.Load())
+				assert.EqualValues(t, 1, terminalEdits.Load())
 			}
 			cardCount := cards.Load()
 			turns := handoffFixtureTurns(t, store, mapping)
