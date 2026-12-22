@@ -21,6 +21,12 @@ const (
 	ModelAlias      = "model"
 )
 
+// OutOfBand reports non-reset platform operations that can run alongside inference.
+// New is a generation boundary and Compact belongs to the input batch.
+func (n Name) OutOfBand() bool {
+	return n == Models || n == Providers || n == Tickers
+}
+
 // Parse matches a complete slash-command token at the start of the text after
 // channel-specific bot mentions have been handled. Arguments are optional.
 func Parse(text string) (Name, string) {

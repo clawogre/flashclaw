@@ -340,68 +340,54 @@ func TestOpenAIToolCancellationStopsBatch(t *testing.T) {
 	}
 }
 
-func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
-	pending := make(chan string, 1)
-	obsolete := fakeOpenAICall("obsolete", "{}")
-	first := fakeOpenAICall("first", "{\"step\":1}")
-	second := fakeOpenAICall("second", "{\"step\":2}")
+func TestOpenAIFollowUpsPreserveToolsAndFinal(t *testing.T) {
+	pending := make(chan string, 3)
+	first := fakeOpenAICall("first", `{"step":1}`)
+	second := fakeOpenAICall("second", `{"step":2}`)
 	p, count := newMockOpenAI(t, func(i int, req openAIRequest) string {
-		want := []openAIMessage{textMessage("system", testPrompt), textMessage("user", "initial")}
-		if i >= 1 {
-			want = append(want, textMessage("user", "correct the plan"))
-		}
-		if i >= 2 {
-			toolResult := func(id, text string) openAIMessage {
-				m := textMessage("tool", text)
-				m.ToolCallID = id
-				return m
-			}
-			want = append(want, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{first, second}},
-				toolResult(first.ID, "completed without interruption"),
-				toolResult(second.ID, "{\"error\":\"skipped: newer user input\"}"),
-				textMessage("user", "change remaining work"))
-		}
-		if i >= 3 {
-			want = append(want, textMessage("user", "refine the answer"))
-		}
-		if !reflect.DeepEqual(want, req.Messages) {
-			got, _ := json.Marshal(req.Messages)
-			expected, _ := json.Marshal(want)
-			t.Errorf("request %d messages = %s, want %s", i, got, expected)
-		}
 		switch i {
 		case 0:
-			pending <- "correct the plan"
-			return fakeOpenAIBatch(obsolete)
-		case 1:
+			pending <- "during inference"
 			return fakeOpenAIBatch(first, second)
-		case 2:
-			pending <- "refine the answer"
-			return strings.Replace(finalOpenAIResponse, "plain answer", "obsolete answer", 1)
+		case 1:
+			want := []openAIMessage{textMessage("system", testPrompt), textMessage("user", "initial"), toolAssistantMessage("", []openAIToolCall{first, second}),
+				{Role: "tool", ToolCallID: first.ID, Content: new(first.Function.Arguments)},
+				{Role: "tool", ToolCallID: second.ID, Content: new(second.Function.Arguments)},
+				textMessage("user", "during inference"), textMessage("user", "during tool")}
+			assert.Equal(t, want, req.Messages)
+			pending <- "during final"
 		default:
-			return finalOpenAIResponse
+			t.Error("unexpected request after final answer")
 		}
+		return finalOpenAIResponse
 	})
 	stub := &openAIToolStub{execute: func(ctx context.Context, _, args string) string {
 		if args == first.Function.Arguments {
-			pending <- "change remaining work"
+			pending <- "during tool"
 		}
-		assert.NoError(t, ctx.Err(), "in-flight tool was canceled")
-		return "completed without interruption"
+		assert.NoError(t, ctx.Err())
+		return args
 	}}
 	p.tools = stub
 	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
-		select {
-		case text := <-pending:
-			return []string{text}, nil
-		default:
-			return nil, nil
+		var batch []string
+		for {
+			select {
+			case text := <-pending:
+				batch = append(batch, text)
+			default:
+				return batch, nil
+			}
 		}
 	})
 	got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "initial"}})
-	if err != nil || got != "plain answer" || count.Load() != 4 || !reflect.DeepEqual(stub.calls, []string{first.Function.Arguments}) {
-		t.Fatalf("reply=%q, err=%v, requests=%d, tools=%v", got, err, count.Load(), stub.calls)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "plain answer", got)
+	assert.EqualValues(t, 2, count.Load())
+	assert.Equal(t, []string{first.Function.Arguments, second.Function.Arguments}, stub.calls)
+	left, err := conversation.TakeFollowUps(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"during final"}, left)
 }
 
 func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {

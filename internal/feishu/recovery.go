@@ -83,7 +83,11 @@ func (b bot) stopLane(ctx context.Context, scope feishuScope, recovery *conversa
 	})
 }
 
-func feishuDropped(in incoming) string {
+func appendFeishuDropped(lines []string, in incoming) []string {
+	if in.pendingID != 0 {
+		return lines
+	} // The journal survives stopping the lane.
+
 	text := in.text
 	if in.command != "" {
 		text = string(in.command)
@@ -97,11 +101,11 @@ func feishuDropped(in incoming) string {
 	count := 0
 	for index := range text {
 		if count == 8 {
-			return conversation.DroppedInputLine(text[:index] + "…")
+			return append(lines, conversation.DroppedInputLine(text[:index]+"…"))
 		}
 		count++
 	}
-	return conversation.DroppedInputLine(text)
+	return append(lines, conversation.DroppedInputLine(text))
 }
 
 type laneRecovery struct {

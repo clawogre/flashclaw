@@ -129,14 +129,6 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 					update(8, 8, key.ThreadID, key.ChatID, userID, "after reset"),
 					update(9, 9, key.ThreadID, key.ChatID, userID, "second after reset"),
 				}
-				third := waitTicker(t, ctx, requests)
-				want = append(want, tickerTestItem{"call", "reset", "wait_for"}, tickerTestItem{"result", "reset", `{"reason":"command"}`})
-				if !slices.Equal(third.items, want) {
-					t.Fatalf("command continuation = %+v, want %+v", third.items, want)
-				}
-				synctest.Wait() // Admit the whole batch before allowing the old turn to finish.
-				checkReactions()
-				third.reply <- tickerTestResponse{text: "old reply"}
 				fourth := waitTicker(t, ctx, requests)
 				checkReactions(8, 9)
 				want = []tickerTestItem{{kind: "user", text: "after reset"}, {kind: "user", text: "second after reset"}}
@@ -145,23 +137,23 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				}
 				fourth.reply <- tickerTestResponse{text: "new reply"}
 				var replies []string
-				for len(replies) < 3 {
+				for len(replies) < 2 {
 					out := waitTicker(t, ctx, outputs)
 					switch {
 					case isRichReply(out):
 						replies = append(replies, testRichMarkdown(t, out.form.Get("rich_message")))
-					case out.form.Get("text") == "已开启新对话。":
+					case out.form.Get("text") == "本会话已重置。":
 						replies = append(replies, out.form.Get("text"))
 					}
 				}
-				if !slices.Equal(replies, []string{"old reply", "已开启新对话。", "new reply"}) {
+				if !slices.Equal(replies, []string{"本会话已重置。", "new reply"}) {
 					t.Fatalf("reply order = %v", replies)
 				}
 				synctest.Wait()
 				checkReactions()
 				_, rows = loadContextTestTurns(t, store, key)
 				checkContextTestArchive(t, rows, []conversation.Turn{
-					{User: original + "\n\n" + supplement, Assistant: "old reply"},
+					{User: original + "\n\n" + supplement},
 					{User: "after reset\n\nsecond after reset", Assistant: "new reply"},
 				})
 			})
@@ -276,7 +268,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 		if got := queue.waitInput(true, nil); got != tools.WaitFollowUp {
 			t.Fatalf("wait reason for held text = %q", got)
 		}
-		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, []string{"held for the worker", "arrived afterward"}) {
+		if got := drainFollowUpTexts(queue.drainFollowUps(nil)); !slices.Equal(got, []string{"held for the worker", "arrived afterward"}) {
 			t.Fatalf("checkpoint reordered held input: %v", got)
 		}
 	})
@@ -299,7 +291,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 			if got := <-result; got.Output != `{"reason":"timeout"}` {
 				t.Fatalf("wait with an album barrier = %+v", got)
 			}
-			if got := queue.drainFollowUps(maxFollowUps, nil); len(got) != 0 {
+			if got := queue.drainFollowUps(nil); len(got) != 0 {
 				t.Fatalf("checkpoint passed the album: %+v", got)
 			}
 			if got := queue.next(); got.album != album || got.messageID != 1 || queue.next() != text {
@@ -318,7 +310,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 			if got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{}`); got.Output != `{"reason":"follow_up"}` || time.Since(start) != 0 {
 				t.Fatalf("wait with queued input = %+v after %s", got, time.Since(start))
 			}
-			if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, []string{"first", "second"}) || queue.next() != (incoming{}) {
+			if got := drainFollowUpTexts(queue.drainFollowUps(nil)); !slices.Equal(got, []string{"first", "second"}) || queue.next() != (incoming{}) {
 				t.Fatalf("checkpoint after the wait = %v", got)
 			}
 		})
@@ -328,7 +320,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 			queue := newTopicInbox()
 			attachment := incoming{attachment: &attachment{kind: "photo"}}
 			text := incoming{text: "after the attachment"}
-			command := incoming{command: commandNew}
+			command := incoming{command: commandCompact}
 			queue.enqueue(attachment)
 			queue.enqueue(text)
 			ctx := bindWaitForTest(t.Context(), queue)

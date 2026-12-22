@@ -269,7 +269,7 @@ func (s *ChannelSession) SaveMedia(ctx context.Context, group *string, parts []M
 			return err
 		}
 	}
-	return s.History.store.saveMedia(ctx, s.History.scope, group, parts)
+	return s.History.store.saveMediaParts(ctx, s.History.scope, group, parts, group != nil && s.History.identity.Channel == "telegram")
 }
 
 func (s *ChannelSession) MediaBundle(ctx context.Context, message, group string) (string, []MediaPart, error) {

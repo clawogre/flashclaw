@@ -140,7 +140,9 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 
 	// This turn has no timer source. Keep pending timer notices with the
 	// turn that can claim them and give this completion its own progress.
-	progress := startProgressSegment(conversation.ShutdownGrace(ctx), b, notice.scope.Key, nil, "", false)
+	progressCtx, stopProgress := conversation.FinalDelivery(ctx, true)
+	defer stopProgress()
+	progress := startProgressSegment(progressCtx, b, notice.scope.Key, nil, "", false)
 	reportShellCompletion(progress.reportLine, notice.event)
 	modelCtx, cancel := context.WithCancel(ctx)
 	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
@@ -225,10 +227,8 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	queue.debugPhase(debugSend)
-	delivery := ctx
-	if savedFinal {
-		delivery = conversation.ShutdownGrace(ctx)
-	}
+	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+	defer releaseDelivery()
 	if !owns(delivery) {
 		logOutcome("shell completion delivery skipped", zap.String("reason", "scope_authorization_failed"))
 		return

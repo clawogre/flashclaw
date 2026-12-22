@@ -303,7 +303,8 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			checkWire(req)
 			checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
 			require.True(t, queue.enqueue(incoming{messageID: 2, directText: true, text: "Fixture supplement"}))
-			req.reply <- tickerTestResponse{text: "Superseded by the supplement"}
+			req.reply <- tickerTestResponse{text: "Original timer reply"}
+			waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Original timer reply")
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
 			require.Equal(t, "Fixture supplement", req.items[len(req.items)-1].text)
@@ -628,11 +629,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	waitTicker(t, ctx, exitObserved)
 	queue.enqueue(incoming{messageID: 2, command: commandNew})
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{shellStatusCall("before-boundary", queued)}}
-	req = waitTicker(t, ctx, requests)
-	checkLiveShellEvents(t, req)
-	shellFixtureJob(t, req, "before-boundary", conversation.ShellExited)
-	req.reply <- tickerTestResponse{text: "Old turn finished"}
-	waitShellFixtureAnswer(t, ctx, outputs, tickerTestKey.ThreadID, "Old turn finished")
+	// Reset cancels the old request and suppresses its tool call and final output.
 	waitTicker(t, ctx, resetCommitted)
 	unblock()
 	raced := waitTicker(t, ctx, probe.exits)
@@ -640,7 +637,11 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	if raced.scope.Generation != 0 {
 		t.Fatalf("recorded racing exit against generation %d", raced.scope.Generation)
 	}
-	if out := waitTicker(t, ctx, outputs); out.method != "sendMessage" || out.form.Get("text") != "已开启新对话。" {
+	out := waitTicker(t, ctx, outputs)
+	for isProgressRich(out.form.Get("rich_message")) {
+		out = waitTicker(t, ctx, outputs)
+	}
+	if out.method != "sendMessage" || out.form.Get("text") != "本会话已重置。" {
 		t.Fatalf("reset reply = %+v", out)
 	}
 	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 1, 2); err != nil || len(threads) != 0 {
@@ -910,7 +911,7 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	<-primary.arrived
 	check(query())
 	waitTicker(t, ctx, observing)
-	require.Equal(t, []incoming{queued}, primary.drainFollowUps(maxFollowUps, nil))
+	require.Equal(t, []incoming{queued}, primary.drainFollowUps(nil))
 
 	result := make(chan string, 1)
 	go func() { result <- query() }()
@@ -924,7 +925,7 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	live := incoming{text: "arrived during query"}
 	require.True(t, primary.enqueue(live))
 	check(waitTicker(t, ctx, result))
-	require.Equal(t, []incoming{live}, primary.drainFollowUps(maxFollowUps, nil))
+	require.Equal(t, []incoming{live}, primary.drainFollowUps(nil))
 
 	go func() { result <- query() }()
 	waitTicker(t, ctx, observing)
@@ -940,9 +941,8 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	command := incoming{command: commandNew}
 	require.True(t, primary.enqueue(command))
 	check(waitTicker(t, ctx, result))
-	for _, want := range []incoming{blocked, text, command} {
-		require.Equal(t, want, primary.next())
-	}
+	require.Equal(t, commandNew, primary.next().command)
+	require.Equal(t, incoming{}, primary.next())
 }
 
 func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {

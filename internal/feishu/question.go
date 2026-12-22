@@ -13,6 +13,7 @@ import (
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
@@ -36,9 +37,10 @@ type question struct {
 	scope       feishuScope
 
 	// Guarded by questions.mu. Card edits run in the chat lane.
-	revision int
-	selected uint8
-	pending  bool
+	revision     int
+	selected     uint8
+	pending      bool
+	textAdmitted bool
 }
 
 type questionClick struct {
@@ -119,6 +121,8 @@ func (qs *questions) admitClick(ctx context.Context, inbox *inbox, chatID, messa
 		reason = "no_active_question"
 	case q.message != messageID || q.id != id:
 		reason = "card_mismatch"
+	case q.textAdmitted:
+		reason = "input_already_admitted"
 	case q.pending:
 		reason = "click_pending"
 	case strconv.Itoa(q.revision) != revision:
@@ -194,6 +198,23 @@ func (qs *questions) isActiveCard(scope feishuScope, id string) bool {
 	defer qs.mu.Unlock()
 	q := qs.active[scope.ChatID]
 	return q != nil && q.scope == scope && q.message == id
+}
+
+// Fence new clicks as soon as the queue accepts text. An earlier accepted
+// click still runs in order; editing the card never blocks message admission.
+func (qs *questions) noteInput(scope feishuScope, in incoming) {
+	if qs == nil || (!in.group && !in.privateAuthorized) {
+		return
+	}
+	text := in.command == "" && in.text != "" && in.questionClick == nil && in.postNotice == "" && !in.image && in.extended == nil && !in.directFile()
+	if !text && in.command != chatcommands.New {
+		return
+	}
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if q := qs.active[scope.ChatID]; q != nil && q.scope == scope {
+		q.textAdmitted = true
+	}
 }
 
 // separateText keeps text that closes an active question out of follow-ups.

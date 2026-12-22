@@ -303,7 +303,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 		{name: "resolved file quote at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, quotedFile: true,
 			items: []incoming{{fileParent: "om_parent", text: "file caption"}, {text: "queued"}, {fileParent: "om_later", text: "later quote"}}, elapsed: time.Second},
 		{name: "attachment at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, items: []incoming{{image: true}, {text: "queued"}}, elapsed: time.Second},
-		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxFollowUps, elapsed: time.Second,
+		{name: "no per-turn cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: 9, elapsed: time.Second,
 			items: []incoming{{text: "1"}, {text: "2"}, {text: "3"}, {text: "4"}, {text: "5"}, {text: "6"}, {text: "7"}, {text: "8"}, {text: "9"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,7 +362,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 						}
 						nextBatch, err := conversation.TakeFollowUps(ctx)
 						assert.NoError(t, err)
-						assert.Equal(t, []string{"2", "3", "4", "5", "6", "7", "8"}, nextBatch)
+						assert.Equal(t, []string{"2", "3", "4", "5", "6", "7", "8", "9"}, nextBatch)
 					}
 					callCtx, cancel := context.WithCancel(ctx)
 					defer cancel()
@@ -631,7 +631,7 @@ func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
 				quote := incoming{chat: first.chat, id: "om_quote", fileParent: "om_parent", group: true}
-				command := incoming{chat: first.chat, id: "om_command", command: chatcommands.New, group: true}
+				command := incoming{chat: first.chat, id: "om_command", command: chatcommands.Compact, group: true}
 				start, checkpoint := make(chan struct{}), make(chan struct{})
 				lookupStarted := make(chan struct{}, 2)
 				lookupCanceled := make(chan error, 2)

@@ -75,6 +75,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 						fireHandoffFixture(t, store, mapping)
 					}
 
+					var removals int
 					var requests int
 					transport := skillTransport(func(r *http.Request) (*http.Response, error) {
 						defer r.Body.Close()
@@ -125,7 +126,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 								assert.Contains(t, string(data), "follow_up")
 							} else {
 								assert.Contains(t, string(data), "tickers")
-								assert.Contains(t, string(data), "newer user")
+								assert.NotContains(t, string(data), "skipped: newer user input")
 							}
 							if backend == "codex" {
 								return followUpCodexResponse([]map[string]any{{
@@ -157,7 +158,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 										<-releaseTool
 									}
 								} else {
-									t.Error("superseded timer removal executed")
+									removals++
 								}
 								return func() {}
 							}), messages)
@@ -244,6 +245,9 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					require.NoError(t, submit(ctx, next))
 					q.workers.Wait()
 					assert.Equal(t, 2, requests)
+					if !tc.wait {
+						assert.Equal(t, 1, removals)
+					}
 					require.Len(t, posts, 1)
 					assert.Equal(t, richText(answer), <-posts)
 					require.Len(t, creates, 2)
@@ -294,7 +298,8 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					} else {
 						require.Len(t, calls, 2)
 						assert.Contains(t, calls[0].HistoryResult(), "tickers")
-						assert.Contains(t, calls[1].HistoryResult(), "newer user")
+						assert.NotContains(t, calls[1].HistoryResult(), "skipped: newer user input")
+						assert.NotEmpty(t, calls[1].HistoryResult())
 					}
 				})
 			})
@@ -487,7 +492,7 @@ func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 	ctx := t.Context()
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	mapping := feishuMapping{Scope: scope}
+
 	work := func(text string) laneWork {
 		return laneWork{message: incoming{id: text, text: text, privateAuthorized: true}}
 	}
@@ -496,7 +501,6 @@ func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 		barrier laneWork
 	}{
 		{"image", laneWork{message: incoming{image: true, privateAuthorized: true}}},
-		{"timer", laneWork{timer: &tickerWake{mapping: mapping}}},
 		{"command", laneWork{message: incoming{command: "new"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

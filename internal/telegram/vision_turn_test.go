@@ -356,25 +356,20 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			if !ok || !next.directText || !queue.enqueue(next) {
 				t.Fatal("direct follow-up fixture did not queue")
 			}
-			first.reply <- tickerTestResponse{text: "Superseded answer"}
-			second := waitTicker(t, ctx, requests)
-			checkRequest(second)
-			if len(second.items) != 5 || second.items[4] != (tickerTestItem{kind: "user", text: followUp}) {
-				t.Fatal("user follow-up was not appended to the existing request")
-			}
-			second.reply <- tickerTestResponse{calls: []tickerTestCall{
+			first.reply <- tickerTestResponse{calls: []tickerTestCall{
 				{"skills", "load_skill", `{"name":"fixture"}`},
 				{"photo-remove", "manage_ticker", `{"action":"remove","name":"report"}`},
 			}}
 			third := waitTicker(t, ctx, requests)
 			checkRequest(third)
-			if len(third.items) != 9 || third.items[5] != (tickerTestItem{kind: "call", id: "skills", text: "load_skill"}) ||
-				third.items[7].kind != "result" || third.items[7].id != "skills" || !strings.Contains(third.items[7].text, "Local ticker fixture.") {
-				t.Fatalf("ordinary tool did not run with the image: %+v", third.items)
-			}
-			require.Equal(t, second.toolWire, third.toolWire)
-			require.Equal(t, "photo-remove", third.items[8].id)
-			require.JSONEq(t, `{"tickers":[]}`, third.items[8].text)
+			require.Equal(t, first.toolWire, third.toolWire)
+			require.Len(t, third.items, 9)
+			assert.Equal(t, tickerTestItem{kind: "call", id: "skills", text: "load_skill"}, third.items[4])
+			assert.Equal(t, "skills", third.items[6].id)
+			assert.Contains(t, third.items[6].text, "Local ticker fixture.")
+			assert.Equal(t, "photo-remove", third.items[7].id)
+			assert.JSONEq(t, `{"tickers":[]}`, third.items[7].text)
+			assert.Equal(t, tickerTestItem{kind: "user", text: followUp}, third.items[8])
 			timers, err := store.ListTickers(ctx, key, tickerTestStart)
 			require.NoError(t, err)
 			require.Empty(t, timers)

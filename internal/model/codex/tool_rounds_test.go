@@ -20,6 +20,7 @@ import (
 )
 
 func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
+	const firstText = "Checking the initial source."
 	const visible = " Checking the first source.\nThen I’ll compare the results. "
 	const endpoint = "https://model.invalid/responses"
 	state := t.TempDir()
@@ -42,9 +43,14 @@ func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 		switch requests {
 		case 1:
 			add <- "use this update"
-			emitCompletion(w, followUpTestAnswer("discarded text"), functionCall("stale", "read_file", "{}"))
+			emitCompletion(w, followUpTestAnswer(firstText), functionCall("initial", "read_file", "{}"))
 		case 2:
-			checkFollowUpUsers(t, input, "test", "use this update")
+			require.Len(t, input, 5)
+			checkFollowUpUsers(t, input[:1], "test")
+			assert.Equal(t, "assistant", input[1].Role)
+			assert.Equal(t, "function_call", input[2].Type)
+			assert.Equal(t, "function_call_output", input[3].Type)
+			checkFollowUpUsers(t, input[4:], "use this update")
 			reasoning := map[string]any{
 				"type": "reasoning", "id": "rs_test",
 				"summary": []map[string]string{{"type": "summary_text", "text": "separate reasoning summary"}},
@@ -73,13 +79,17 @@ func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 	executions := 0
 	m.tools = followUpTestTool(func(context.Context, string, string) string {
 		executions++
-		if !slices.Equal(reported, []string{visible}) {
-			t.Errorf("text reported before tool %d = %q, want one report of %q", executions, reported, visible)
+		want := []string{firstText}
+		if executions > 1 {
+			want = append(want, visible)
+		}
+		if !slices.Equal(reported, want) {
+			t.Errorf("text reported before tool %d = %q, want %q", executions, reported, want)
 		}
 		return "tool result"
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "final answer" || executions != 4 || requests != 5 || !slices.Equal(reported, []string{visible}) {
+	if err != nil || got != "final answer" || executions != 5 || requests != 5 || !slices.Equal(reported, []string{firstText, visible}) {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d, reported = %q", got, err, executions, requests, reported)
 	}
 }
@@ -211,9 +221,6 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 		case 2:
 			checkInput(input, "during last tool")
 			add <- "during final answer"
-			emitCompletion(w, followUpTestAnswer("superseded"))
-		case 3:
-			checkInput(input, "during last tool", "during final answer")
 			emitCompletion(w, followUpTestAnswer("final answer"))
 		default:
 			t.Error("unexpected additional request")
@@ -233,10 +240,10 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 		return args
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "final answer" || requests.Load() != 3 || executions != callCount {
+	if err != nil || got != "final answer" || requests.Load() != 2 || executions != callCount {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
-	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 0 {
+	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 1 || pending[0] != "during final answer" {
 		t.Fatalf("pending follow-ups = %q, err=%v", pending, err)
 	}
 }

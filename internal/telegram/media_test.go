@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -311,7 +312,10 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			return conversation.FilterFinalReply(ctx, final), nil
 		}
 		_, raw, ok := strings.Cut(text, "\n")
-		var data struct{ Path, Type, Caption string }
+		var data struct {
+			inboundfiles.Reference
+			Type, Caption string
+		}
 		if !ok || !strings.HasPrefix(text, "Telegram user attachment metadata") || json.Unmarshal([]byte(raw), &data) != nil || messages[len(messages)-1].Role != "user" {
 			t.Errorf("bad user attachment metadata: %q", text)
 			return "received", nil
@@ -331,6 +335,25 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		default:
 			t.Errorf("bad attachment type: %q", data.Type)
 			return "received", nil
+		}
+		if data.ID != "" {
+			assert.Empty(t, data.Path)
+			set := tools.ForTurn(ctx, nil)
+			if !assert.NotNil(t, set) {
+				return "received", nil
+			}
+			args := fmt.Sprintf(`{"id":%q}`, data.ID)
+			if !assert.Eventually(t, func() bool {
+				var status inboundfiles.Status
+				out := set.Execute(ctx, "query_attachment", args).Output
+				if json.Unmarshal([]byte(out), &status) != nil || status.ID != data.ID || status.State != "ready" {
+					return false
+				}
+				data.Path = status.Path
+				return true
+			}, 2*time.Second, 5*time.Millisecond) {
+				return "received", nil
+			}
 		}
 		pathParts := strings.Split(filepath.ToSlash(data.Path), "/")
 		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(pathParts) < 4 || !slices.Equal(pathParts[len(pathParts)-4:len(pathParts)-2], []string{"media", "inbound"}) || len(pathParts[len(pathParts)-2]) != len("060102_150405") || pathParts[len(pathParts)-1] != file {
@@ -398,7 +421,16 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			continue
 		}
 		assert.Empty(t, turns[0].ImageIDs)
-		assert.Contains(t, turns[0].User, filepath.Join(ws, "media", "inbound")+string(filepath.Separator))
+		_, payload, ok := strings.Cut(turns[0].User, "\n")
+		require.True(t, ok)
+		var ref inboundfiles.Reference
+		require.NoError(t, json.Unmarshal([]byte(payload), &ref))
+		if ref.ID != "" {
+			assert.Empty(t, ref.Path)
+			assert.True(t, strings.HasPrefix(ref.ID, "att_"))
+		} else {
+			assert.True(t, strings.HasPrefix(ref.Path, filepath.Join(ws, "media", "inbound")+string(filepath.Separator)))
+		}
 	}
 }
 
@@ -599,16 +631,16 @@ func TestAttachmentIsFollowUpBarrier(t *testing.T) {
 	queue.enqueue(incoming{text: "before"})
 	queue.enqueue(incoming{attachment: &attachment{kind: "photo"}})
 	queue.enqueue(incoming{text: "after"})
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 1 || got[0] != "before" {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 1 || got[0] != "before" {
 		t.Fatalf("first checkpoint = %v", got)
 	}
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 0 {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 0 {
 		t.Fatalf("passed pending attachment: %v", got)
 	}
 	if got := queue.next(); got.attachment.kind != "photo" {
 		t.Fatalf("unexpected pending item: %+v", got)
 	}
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 1 || got[0] != "after" {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 1 || got[0] != "after" {
 		t.Fatalf("after attachment: %v", got)
 	}
 }

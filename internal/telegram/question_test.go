@@ -151,6 +151,11 @@ func startQuestionFixture(t *testing.T, key conversation.Key, override conversat
 		}
 	})
 	model := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		_, finish, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+		if err != nil {
+			return "", err
+		}
+		defer finish()
 		f.requests <- messages
 		input := messages[len(messages)-1].Content
 		if args, ok := strings.CutPrefix(input, "ask:"); ok {
@@ -484,7 +489,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			reset := f.ask("single", "Reset question")
 			f.updateID++
 			f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
-			if got := f.expect("sendMessage"); got.Text != "已开启新对话。" {
+			if got := f.expect("sendMessage"); got.Text != "本会话已重置。" {
 				t.Fatalf("unexpected reset notice %q", got.Text)
 			}
 			closed = f.closed(reset, false, false)
@@ -523,6 +528,7 @@ func TestPollingAskQuestion(t *testing.T) {
 
 			restarted := startQuestionBotTest(t, channels)
 			defer restarted.stop()
+			restarted.updateID = f.updateID // Telegram native IDs do not restart with the bot.
 			press = restarted.click(open, 1)
 			legacy := q
 			legacy.ReplyMarkup = nil
@@ -766,7 +772,7 @@ func TestPollingAskQuestionFailedResetAndEdit(t *testing.T) {
 		q := f.ask("single", "Rejected edit")
 		f.updateID++
 		f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
-		if got := f.expect("sendMessage"); got.Text == "已开启新对话。" {
+		if got := f.expect("sendMessage"); got.Text == "本会话已重置。" {
 			t.Fatalf("failed reset reported success: %q", got.Text)
 		}
 		f.quiet()

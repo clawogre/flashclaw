@@ -24,6 +24,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
@@ -63,6 +64,15 @@ type bot struct {
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
 	return func(ctx context.Context, evt *larkim.P2MessageReceiveV1) error {
+		if q.restoreReady != nil {
+			select {
+			case <-q.restoreReady:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-q.ctx.Done():
+				return q.ctx.Err()
+			}
+		}
 		in, notice := classifyMessage(b.cfg, evt)
 		if in.sticker {
 			servicelog.Debug(q.ctx, "Feishu unsupported inbound message", zap.String("message_id", in.id), zap.String("chat_id", in.chat), zap.String("message_type", "sticker"))
@@ -71,6 +81,13 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 		if in.id != "" {
 			if scopeFor(b.cfg, in) != scopeFor(q.cfg, in) {
 				return nil
+			}
+			if q.journal != nil && journaledInput(in, evt) {
+				snapshot, err := pendingTextPayload(evt)
+				if err != nil {
+					return err
+				}
+				in.pendingNative = string(snapshot)
 			}
 			return q.submit(ctx, in)
 		}
@@ -105,7 +122,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	if ctx.Err() != nil {
 		if restart == nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
-			queueTurn.recovery.dropped = []string{feishuDropped(in)}
+			queueTurn.recovery.dropped = appendFeishuDropped(nil, in)
 		} else if restart != nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
 			queueTurn.recovery.interrupted = true
 		}
@@ -193,7 +210,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	var inboundFiles []stagedFeishuFile
 	filesCommitted := false
-	if in.extended != nil {
+	if in.download == nil && in.extended != nil {
 		inboundFiles, err = b.stageExtendedInbound(ctx, in, key, scope)
 		if errors.Is(err, errFileAlreadyReceived) {
 			completed, outcome = true, nil
@@ -205,7 +222,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		defer func() { releaseExtendedFiles(inboundFiles, filesCommitted) }()
 	}
-	if in.extended == nil && in.hasFileCandidate() {
+	if in.download == nil && in.extended == nil && in.hasFileCandidate() {
 		fileBodies := []*string{in.fileBody}
 		if in.hasPostFiles() {
 			fileBodies = in.postMedia.fileBodies
@@ -251,7 +268,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return
 	}
-	if restart == nil && in.text == "" && len(inboundFiles) == 0 && !in.image {
+	if restart == nil && in.modelText() == "" && len(inboundFiles) == 0 && !in.image {
 		completed = true
 		outcome = nil
 		return
@@ -394,6 +411,12 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return finalSegment.Join(prefix, attachments.filter(text))
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		pendingID: in.pendingID,
+		reportCompact: func(err error) {
+			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
+			}
+		},
 		bound: timerSource, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
@@ -430,7 +453,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		modelCtx = conversation.WithInitialAuthoredInput(modelCtx, in.authoredInput())
-		if in.extended != nil {
+		if in.download == nil && in.extended != nil {
 			var refs []sqlite.MediaPart
 			var notes []string
 			for _, attachment := range inboundFiles {
@@ -468,9 +491,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 					return id, err
 				})
 		} else if len(imageIDs) != 0 {
-			reply, err = session.ReplyWithImageIDs(modelCtx, in.text, imageIDs, images)
+			reply, err = session.ReplyWithImageIDs(modelCtx, in.modelText(), imageIDs, images)
 		} else {
-			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
+			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID})
 		}
 	}
 	if questionDelivered {
@@ -687,6 +710,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		reportCompact: func(err error) {
+			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
+			}
+		},
 		claimed: func() bool { return claimedID.Load() > 0 },
 		inspectFile: func(ctx context.Context, in incoming) incoming {
 			return b.inspectFileCandidate(ctx, in, key, scope)
@@ -919,6 +947,8 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	defer closeService()
 	q, closeInbox := b.startInboxWithIntake(work, ctx, observeStop)
 	ready := make(chan struct{})
+	restored := make(chan struct{})
+	q.restoreReady = restored
 	var readyOnce sync.Once
 	restartCtx, stopRestart := context.WithCancel(ctx)
 	restartDone := make(chan struct{})
@@ -926,7 +956,12 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		defer close(restartDone)
 		select {
 		case <-restartCtx.Done():
+			close(restored)
 		case <-ready:
+			if err := b.restorePendingInputs(restartCtx, q); err != nil && restartCtx.Err() == nil {
+				logger.Warn("Load Feishu pending inputs failed", zap.Error(err))
+			}
+			close(restored)
 			b.loadRestartWork(restartCtx, q)
 		}
 	}()
@@ -967,9 +1002,17 @@ func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func(
 	q.intake, q.observeStop = intake, observeStop
 	if b.storage != nil {
 		q.restartBot = &b
+		if b.files != nil {
+			q.fetchFile = b.fetchDownload
+			q.downloads = make(map[feishuScope]*inboundfiles.Scope)
+		}
+		q.journal = func(scope feishuScope) sqlite.PendingInbox {
+			return b.storage.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
+		}
 	}
 	q.questions = b.questions
 	q.debug = b.debugCommand
+	q.control = b.turn
 	q.handleTimer = b.timerTurn
 	if b.shellPost != nil {
 		q.handleShell = b.shellCompletionTurn

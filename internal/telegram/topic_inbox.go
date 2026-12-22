@@ -4,26 +4,37 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
+	"flashclaw/internal/storage/sqlite"
 )
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
-	lifetime     context.Context
-	arrival      uint64
-	mu           sync.Mutex
-	items        []incoming
-	albums       map[string]*photoAlbum
-	recentAlbums map[string][]int
-	albumRing    [albumRecentSize]string
-	albumNext    int
+	downloads        *inboundfiles.Scope
+	fetch            func(context.Context, incoming) (string, error)
+	downloadLifetime context.Context
+	retiredDownloads sync.WaitGroup
+	journal          *sqlite.PendingInbox
+	lifetime         context.Context
+	arrival          uint64
+	generation       uint64
+	cancelTurn       context.CancelFunc
+	mu               sync.Mutex
+	items            []incoming
+	albums           map[string]*photoAlbum
+	recentAlbums     map[string][]int
+	albumRing        [albumRecentSize]string
+	albumNext        int
 	// A coalesced admission signal for the worker or its active wait.
-	arrived chan struct{}
+	arrived  chan struct{}
+	controls chan incoming
 
 	// The worker holds the first item that needs separate handling here.
 	pending incoming
@@ -32,7 +43,7 @@ type topicInbox struct {
 
 func newTopicInbox() *topicInbox {
 	q := &topicInbox{
-		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1),
+		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1), controls: make(chan incoming, topicQueue),
 	}
 	q.debugPhase(debugIdle)
 	return q
@@ -49,20 +60,49 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return inboxStopped
 	}
+	if item.command == commandNew {
+		if q.journal != nil && q.journal.Clear(q.lifetime) != nil {
+			return inboxStoreFailed
+		}
+		// Cut the generation at admission, even if the old inbox was full.
+		q.generation++
+		q.resetDownloads()
+		if q.cancelTurn != nil {
+			q.cancelTurn()
+		}
+		q.pending = incoming{}
+		clear(q.items)
+		q.items = q.items[:0]
+		q.albums = nil
+		q.recentAlbums = nil
+	}
+	item.generation = q.generation
+	if item.command.OutOfBand() {
+		select {
+		case q.controls <- item:
+			return inboxAccepted
+		default:
+			return inboxFull
+		}
+	}
 	if q.lifetime != nil && item.isUserInput() {
 		q.arrival++
 		item.arrival = q.arrival
 	}
 	if item.albumGroup != "" {
-		admission, reservation := q.addAlbumMember(item, now)
+		admission, reservation := q.addAlbumMember(item)
 		if admission != inboxAccepted {
 			return admission
 		}
 		item = reservation
-	} else if len(q.items) >= topicQueue {
+	} else if item.pendingID == 0 && len(q.items) >= topicQueue {
 		return inboxFull
 	}
+	if state := q.journalItem(&item); state != inboxAccepted {
+		return state
+	}
 	if item != (incoming{}) {
+		q.startDownload(&item)
 		q.items = append(q.items, item)
 	}
 	select {
@@ -70,6 +110,47 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	default:
 	}
 	return inboxAccepted
+}
+
+// Journal each native member before publishing it. An album reservation is
+// not a second input and never owns the other members' receipts.
+func (q *topicInbox) journalItem(item *incoming) inboxAdmission {
+	if item.pendingNative != "" && q.journal != nil {
+		id, err := q.journal.Save(q.lifetime, strconv.Itoa(item.messageID), []byte(item.pendingNative))
+		if err != nil {
+			return inboxStoreFailed
+		}
+		if id == 0 {
+			return inboxDuplicate
+		}
+		item.pendingID = id
+		item.pendingNative = ""
+	}
+	return inboxAccepted
+}
+
+// beginWork pairs selection with reset admission. A selected but not yet
+// started item from the previous generation cannot dispatch after a reset.
+func (q *topicInbox) beginWork(parent context.Context, generation uint64) (context.Context, func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ctx, cancel := context.WithCancel(parent)
+	if generation != q.generation {
+		cancel()
+	}
+	q.cancelTurn = cancel
+	return ctx, func() {
+		cancel()
+		q.mu.Lock()
+		q.cancelTurn = nil
+		q.mu.Unlock()
+	}
+}
+
+func (q *topicInbox) epoch() uint64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.generation
 }
 
 func (q *topicInbox) pop() incoming { return q.popAt(time.Now()) }
@@ -86,9 +167,6 @@ func (q *topicInbox) popHead(now time.Time) incoming {
 	}
 	item := q.items[0]
 	if album := item.album; album != nil {
-		if now.Before(album.deadline) {
-			return incoming{}
-		}
 		delete(q.albums, album.group)
 		ids := make([]int, len(album.members))
 		for i, member := range album.members {
@@ -99,22 +177,13 @@ func (q *topicInbox) popHead(now time.Time) incoming {
 		item.messageID = album.members[len(album.members)-1].messageID
 	}
 	q.removeHead()
-	return item
+	return item.freezeFile()
 }
 
 func (q *topicInbox) removeHead() {
 	last := copy(q.items, q.items[1:])
 	q.items[last] = incoming{}
 	q.items = q.items[:last]
-}
-
-func (q *topicInbox) nextAlbumDeadline() time.Time {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.items) != 0 && q.items[0].album != nil {
-		return q.items[0].album.deadline
-	}
-	return time.Time{}
 }
 
 // Hold the candidate while checking automatic events. It remains pending
@@ -176,24 +245,55 @@ func (q *topicInbox) followUpHead() incoming {
 }
 
 // Drain only the messages already available at this checkpoint. Messages
-// arriving after the final checkpoint or exceeding the cap start a later turn.
-func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (items []incoming) {
+// arriving after the snapshot cannot extend the batch.
+func (q *topicInbox) drainFollowUps(active *pendingQuestion) (items []incoming) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.drainLocked(active)
+}
+
+func (q *topicInbox) drainCurrent(generation uint64, active *pendingQuestion) []incoming {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.generation != generation {
+		return nil
+	}
+	return q.drainLocked(active)
+}
+
+// A leading /compact and the ordinary inputs already behind it belong to one
+// request. Freeze the suffix before any compaction, receipt or provider I/O.
+func (q *topicInbox) foldCompact(item incoming, active *pendingQuestion) incoming {
+	if item.command != commandCompact {
+		return item
+	}
+	batch := q.drainCurrent(item.generation, active)
+	for i, in := range batch {
+		if in.command == "" {
+			tail := batch[i+1:]
+			in.compactBatch = &tail
+			return in
+		}
+	}
+	return item
+}
+
+func (q *topicInbox) drainLocked(active *pendingQuestion) (items []incoming) {
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return nil
 	}
-	for range remaining {
+	for {
 		item := q.followUpHead()
-		if item.blocksFollowUps(active) {
+		if item.command != commandCompact && item.blocksFollowUps(active) {
 			break
 		}
+		now := time.Now()
 		if q.pending != (incoming{}) {
 			q.pending = incoming{}
 		} else {
-			q.removeHead()
+			item = q.popHead(now)
 		}
-		q.noteDequeued(item, time.Now())
+		q.noteDequeued(item, now)
 		items = append(items, item)
 	}
 	return
@@ -219,6 +319,7 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 	}()
 	for ctx.Err() == nil {
+		generation := queue.epoch()
 		item := queue.holdNext()
 		if ctx.Err() != nil {
 			return incoming{}, false
@@ -268,6 +369,7 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 				event.ticker = notice
 			}
 			if event != (incoming{}) {
+				event.generation = generation
 				queue.handoff(event)
 				return event, true
 			}
@@ -279,12 +381,8 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		queue.debugPhase(debugIdle)
 		var timer *time.Timer
 		var retry <-chan time.Time
-		deadline := queue.nextAlbumDeadline()
-		if completions != nil && !completions.retryAt.IsZero() && (deadline.IsZero() || completions.retryAt.Before(deadline)) {
-			deadline = completions.retryAt
-		}
-		if !deadline.IsZero() {
-			timer = time.NewTimer(time.Until(deadline))
+		if completions != nil && !completions.retryAt.IsZero() {
+			timer = time.NewTimer(time.Until(completions.retryAt))
 			retry = timer.C
 		}
 		select {
@@ -314,8 +412,8 @@ func (q *topicInbox) discardStopped(selected incoming) []string {
 	}
 	var previews []dropped
 	add := func(item incoming) {
-		if !item.isUserInput() {
-			return
+		if !item.isUserInput() || item.pendingID != 0 {
+			return // Durable native inputs resume from the journal.
 		}
 		preview := item.dropPreview
 		if preview == "" {

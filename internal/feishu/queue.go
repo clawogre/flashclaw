@@ -14,7 +14,9 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const (
@@ -29,6 +31,8 @@ var errBusy = errors.New("the Feishu message queue is full")
 
 // queuedTurnContext carries lane ownership and recovery state for the turn.
 type queuedTurnContext struct {
+	compactBatch *[]incoming
+	downloads    *inboundfiles.Scope
 	context.Context
 	inbox    *inbox
 	lane     *lane
@@ -49,32 +53,48 @@ type completedMessage struct {
 }
 
 type laneWork struct {
-	message incoming
-	timer   *tickerWake
-	shell   *feishuMapping
-	restart bool
+	generation uint64
+	message    incoming
+	timer      *tickerWake
+	shell      *feishuMapping
+	restart    bool
+}
+
+// A wake preserves its admission order between turns, without occupying a
+// position in the input prefix that the active turn may detach.
+type scheduledWake struct {
+	work  laneWork
+	ahead int
 }
 
 type lane struct {
+	generation uint64
+	cancelTurn context.CancelFunc
 	held       bool
 	debug      laneDebug
 	waiting    []laneWork
 	shell      *feishuMapping
-	shellAhead int         // Ordinary entries ahead of the standalone wake; -1 while it runs.
+	wakes      []scheduledWake
 	timer      *tickerWake // The lane pins one wake from admission through completion.
 	arrived    chan struct{}
 	consumed   []string // Follow-up IDs stay pinned until the current turn ends.
 }
 
 type inbox struct {
-	cfg       config.Feishu
-	ctx       context.Context
-	cancel    context.CancelFunc
-	handle    func(context.Context, incoming)
-	questions *questions
-	debug     func(context.Context, incoming, debugSnapshot)
-	recent    map[feishuScope]laneDebug
-	debugging map[feishuScope]bool
+	downloads    map[feishuScope]*inboundfiles.Scope
+	fetchFile    func(context.Context, feishuScope, incoming, int) (string, error)
+	journal      func(feishuScope) sqlite.PendingInbox
+	restoreReady <-chan struct{}
+	cfg          config.Feishu
+	ctx          context.Context
+	cancel       context.CancelFunc
+	handle       func(context.Context, incoming)
+	control      func(context.Context, incoming)
+	controls     map[feishuScope][]incoming
+	questions    *questions
+	debug        func(context.Context, incoming, debugSnapshot)
+	recent       map[feishuScope]laneDebug
+	debugging    map[feishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, feishuMapping)
@@ -94,7 +114,7 @@ type inbox struct {
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
 	return &inbox{cfg: cfg, ctx: ctx, intake: ctx, cancel: cancel, handle: handle, capacity: make(chan struct{}, 1),
-		recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
+		controls: make(map[feishuScope][]incoming), recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 type queuedMessageEvent struct {
@@ -154,14 +174,98 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
-	if q.full(q.lanes[scope]) {
+	if in.command.OutOfBand() && q.control != nil {
+		if !(bot{cfg: q.cfg}).authorizes(scope) || (!in.privateAuthorized && !in.group) {
+			return nil
+		}
+		pending, running := q.controls[scope]
+		if len(pending) >= maxPerChat || (!running && len(q.controls) >= maxActiveChats) {
+			return errBusy
+		}
+		q.seen[key] = struct{}{}
+		q.controls[scope] = append(pending, in)
+		event = q.messageEvent(scope, in.id, "admission", "control")
+		if !running {
+			q.workers.Go(func() { q.runControls(scope) })
+		}
+		return nil
+	}
+	l := q.lanes[scope]
+	reset := in.command == chatcommands.New && (in.privateAuthorized || in.group) && (bot{cfg: q.cfg}).authorizes(scope)
+	if reset && q.journal != nil && (l != nil || !q.full(l)) {
+		if err := q.journal(scope).Clear(ctx); err != nil {
+			return err
+		}
+	}
+	if reset && l != nil {
+		l.generation++
+		if l.cancelTurn != nil {
+			l.cancelTurn()
+		}
+		q.pending -= l.waitCount()
+		for _, queued := range l.waiting {
+			if id := queued.message.id; id != "" && queued.message.questionClick == nil {
+				q.complete(admissionKey{scope: scope, id: id})
+			}
+		}
+		clear(l.waiting)
+		l.waiting = l.waiting[:0]
+		for _, wake := range l.wakes {
+			if wake.work.shell != nil {
+				l.shell = nil
+			}
+			if wake.work.timer != nil {
+				l.timer = nil
+			}
+		}
+		l.wakes = nil
+	} else if q.full(l) {
 		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
 	}
+	if reset {
+		q.stopDownloads(scope)
+	}
+	if in.pendingNative != "" && q.journal != nil {
+		id, err := q.journal(scope).Save(ctx, in.id, []byte(in.pendingNative))
+		if err != nil {
+			return err
+		}
+		if id == 0 {
+			return nil
+		}
+		in.pendingID = id
+		in.pendingNative = ""
+	}
+	q.questions.noteInput(scope, in)
 	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.enqueue(scope, laneWork{message: in})
 	event = q.messageEvent(scope, in.id, "admission", "enqueued")
 	return nil
+}
+
+// runControls preserves ordering between a menu and its callbacks, independent
+// of the model lane. Admission and worker retirement use the same lock.
+func (q *inbox) runControls(scope feishuScope) {
+	for {
+		q.mu.Lock()
+		pending := q.controls[scope]
+		if len(pending) == 0 {
+			delete(q.controls, scope)
+			q.mu.Unlock()
+			return
+		}
+		in := pending[0]
+		pending[0] = incoming{}
+		q.controls[scope] = pending[1:]
+		q.mu.Unlock()
+		if q.ctx.Err() == nil {
+			q.control(q.ctx, in)
+		}
+		q.mu.Lock()
+		q.complete(admissionKey{scope: scope, id: in.id})
+		q.mu.Unlock()
+	}
 }
 
 func (q *inbox) tryAdmitTimer(ctx context.Context, wake tickerWake) bool {
@@ -232,21 +336,31 @@ func (q *inbox) full(l *lane) bool {
 
 func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
+	if q.fetchFile != nil && work.message.asyncFile() {
+		work.message.download = q.startFiles(scope, work.message)
+	}
 	l := q.lanes[scope]
 	if l != nil {
-		if work.shell != nil {
-			// A wake keeps its turn between workers, not a place in the user input queue.
-			l.shell, l.shellAhead = work.shell, len(l.waiting)
+		work.generation = l.generation
+		if work.shell != nil || work.timer != nil || work.restart {
+			l.wakes = append(l.wakes, scheduledWake{work, len(l.waiting)})
+			if work.shell != nil {
+				l.shell = work.shell
+			}
+			if work.timer != nil {
+				l.timer = work.timer
+				select {
+				case l.arrived <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 		l.waiting = append(l.waiting, work)
-		if work.timer != nil {
-			l.timer = work.timer
-		}
 		firstAfterSelectionEdits := q.questions != nil && len(l.waiting) > 1 &&
 			l.leadingSelectionEdits() == len(l.waiting)-1
 		if work.message.command != "" || firstAfterSelectionEdits || len(l.waiting) == 1 &&
-			(work.timer != nil || work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
+			(work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -254,7 +368,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{held: true, debug: q.recent[scope], arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell, shellAhead: -1}
+	l = &lane{held: true, debug: q.recent[scope], arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
 	delete(q.recent, scope)
 	if l.debug.tracker == nil {
 		l.debug.tracker = new(busyturn.Tracker[string])
@@ -264,11 +378,55 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	go q.run(scope, l, work)
 }
 
+// Fold a leading compression command into the first ordinary message already
+// present. Pinned IDs and pending capacity are retired exactly once, including
+// coalesced compression markers that do not appear in a model request.
+func (q *inbox) foldCompact(scope feishuScope, l *lane, work laneWork) (laneWork, *[]incoming) {
+	var tail []incoming
+	folded := false
+	for len(l.waiting) > 0 {
+		head := l.waiting[0]
+		in := head.message
+		if in.command != chatcommands.Compact && (!head.followUpText() || in.questionClick != nil || q.questions != nil && q.questions.separateText(scope, in)) {
+			break
+		}
+		in = l.pop().message
+		q.pending--
+		if in.command == chatcommands.Compact {
+			l.consumed = append(l.consumed, in.id)
+			continue
+		}
+		if !folded {
+			l.consumed = append(l.consumed, work.message.id)
+			work.message = in
+			folded = true
+		} else {
+			l.consumed = append(l.consumed, in.id)
+			tail = append(tail, in)
+		}
+	}
+	if !folded {
+		return work, nil
+	}
+	return work, &tail
+}
+
 func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	defer q.workers.Done()
 	first := true
 	for {
 		q.mu.Lock()
+		ctx, cancel := context.WithCancel(q.ctx)
+		if work.generation != l.generation {
+			cancel()
+		}
+		l.cancelTurn = cancel
+		downloads := q.filesFor(scope)
+		var compactBatch *[]incoming
+		if ctx.Err() == nil && work.message.command == chatcommands.Compact {
+			work, compactBatch = q.foldCompact(scope, l, work)
+		}
+		work.message = work.message.freezeFile()
 		l.held = false
 		if first {
 			l.noteDequeued(work.message)
@@ -284,10 +442,9 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		if q.observeStop != nil {
 			q.observeStop()
 		}
-		handled := q.intake.Err() == nil && q.ctx.Err() == nil
+		handled := q.intake.Err() == nil && ctx.Err() == nil
 		if handled {
-			ctx, cancel := context.WithCancel(q.ctx)
-			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
+			turn := queuedTurnContext{compactBatch: compactBatch, downloads: downloads, Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
 			if work.restart {
 				b := *q.restartBot
 				recovery.Resume(turn, b.logger, func(ctx context.Context) bool {
@@ -317,11 +474,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 					q.messageEvent(scope, in.id, "dispatch", "routed_without_handler").write(q.ctx)
 				}
 			}
-			cancel()
 		} else {
 			q.messageEvent(scope, work.message.id, "dispatch", "skipped", zap.String("reason", "intake_or_worker_stopped")).write(q.ctx)
 		}
+		cancel()
 		q.mu.Lock()
+		l.cancelTurn = nil
 		var interruptedRowID int64
 		if state.interrupted {
 			// A second restart belongs to the same original task, not to the
@@ -352,12 +510,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		if conversation.IsShutdown(q.ctx) && recovery != nil {
 			dropped := state.dropped
 			if !handled && work.message.id != "" {
-				dropped = append(dropped, feishuDropped(work.message))
+				dropped = appendFeishuDropped(dropped, work.message)
 			}
 			var skipped []queuedMessageEvent
 			for _, next := range l.waiting {
 				if next.message.id != "" {
-					dropped = append(dropped, feishuDropped(next.message))
+					dropped = appendFeishuDropped(dropped, next.message)
 					delete(q.seen, admissionKey{scope: scope, id: next.message.id})
 					skipped = append(skipped, q.messageEvent(scope, next.message.id, "dispatch", "skipped", zap.String("reason", "service_shutdown_while_queued")))
 				}
@@ -384,9 +542,10 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			}
 		}
 		switch {
-		case l.shell != nil && l.shellAhead == 0:
-			work = laneWork{shell: l.shell}
-			l.shellAhead = -1
+		case len(l.wakes) > 0 && l.wakes[0].ahead == 0:
+			work = l.wakes[0].work
+			l.wakes[0] = scheduledWake{}
+			l.wakes = l.wakes[1:]
 		case len(l.waiting) > 0:
 			work = l.pop()
 		default:
@@ -402,17 +561,17 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 
 // waitCount, pop and complete run with the admission lock held.
 func (l *lane) waitCount() int {
-	if l.shell != nil && l.shellAhead >= 0 {
-		return len(l.waiting) + 1
-	}
-	return len(l.waiting)
+	return len(l.waiting) + len(l.wakes)
 }
 
 func (l *lane) pop() laneWork {
-	if l.shellAhead > 0 {
-		l.shellAhead--
+	for i := range l.wakes {
+		if l.wakes[i].ahead > 0 {
+			l.wakes[i].ahead--
+		}
 	}
 	work := l.waiting[0]
+	work.message = work.message.freezeFile()
 	l.noteDequeued(work.message)
 	l.waiting[0] = laneWork{}
 	l.waiting = l.waiting[1:]
@@ -445,6 +604,9 @@ func (q *inbox) close() {
 	// Serialize cancellation with admission before waiting on the workers.
 	q.mu.Lock()
 	q.cancel()
+	for scope := range q.downloads {
+		q.stopDownloads(scope)
+	}
 	q.mu.Unlock()
 	q.workers.Wait()
 }

@@ -159,7 +159,7 @@ var doNothing = Definition{
 }
 
 var telegramDefinitions = slices.Concat(definitions, []Definition{
-	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage,
+	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage, queryAttachment,
 })
 
 // WithDoNothing binds silent completion to the current turn.

@@ -245,7 +245,30 @@ func (b bot) ingestInboundImages(ctx context.Context, in incoming, images vision
 		ids = append(ids, id)
 	}
 	if in.hasPostFiles() {
-		return ids, nil // The mixed bundle commits with its first input.
+		if in.download != nil {
+			_, saved, err := b.scoped.MediaBundle(ctx, in.id, "")
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for part, image := range in.postMedia.isImage {
+				if !image {
+					continue
+				}
+				id := ids[n]
+				n++
+				if slices.ContainsFunc(saved, func(p sqlite.MediaPart) bool {
+					return p.Part == part && p.Kind == "image" && p.ImageID != nil && *p.ImageID == id
+				}) {
+					continue
+				}
+				err := b.scoped.SaveFeishuMediaPart(ctx, sqlite.MediaPart{MessageKey: in.id, Part: part, Kind: "image", ImageID: &id})
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return ids, nil
 	}
 	return ids, b.saveInboundImages(ctx, in.id, ids)
 }

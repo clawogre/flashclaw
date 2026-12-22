@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
@@ -32,19 +33,26 @@ import (
 )
 
 const (
-	maxTopics    = 32
-	topicQueue   = 64
-	maxFollowUps = 8
+	maxTopics  = 32
+	topicQueue = 64
+
 	dedupeWindow = 256
 	sendTimeout  = 12 * time.Second
 )
 
 type incoming struct {
+	recovered         bool
+	compactBatch      *[]incoming
+	download          *inboundfiles.File
+	fileRef           inboundfiles.Reference
+	pendingID         int64
+	pendingNative     string
 	update            updateIdentity
 	chatName          *string
 	messageID         int
 	restart           bool
 	arrival           uint64
+	generation        uint64
 	dropPreview       string
 	text              string
 	directText        bool
@@ -75,9 +83,22 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 	return item.callback != nil || item.replyTo.marked || item.replyTo.matches(active)
 }
 
+func (item incoming) includeReceipts(r *conversation.PendingInputReceipts) {
+	if item.album == nil {
+		r.Include(item.pendingID)
+		return
+	}
+	for _, member := range item.album.members {
+		r.Include(member.pendingID)
+	}
+}
+
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
-	return item.text == "" || item.ticker != nil || item.completion != nil ||
-		item.groupReply != nil || item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
+	if item.album.fileOnly() {
+		return item.isQuestionInteraction(active)
+	}
+	return (item.text == "" && item.download == nil) || item.ticker != nil || item.completion != nil ||
+		item.groupReply != nil || item.album != nil || (item.attachment != nil && item.download == nil) || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
 
 type updateIdentity struct {
@@ -182,6 +203,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 
 	pollingClient := &recoveryPollingClient{mediaAPIClient: mediaAPIClient{httpClient}, ready: make(chan struct{})}
 	recoveryByTopic := make(map[conversation.Key]bool)
+	restoredInputs := make(map[conversation.Key][]incoming)
 	recoverySlots := make(chan struct{}, maxTopics)
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool, chatName *string) *topicWorker {
@@ -204,6 +226,12 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		topicCtx := ctx
 		identity := topicIdentity(b.ID(), userID, k)
 		authorize := authorizeTopics(b.ID(), userID, allowedChats)
+		journal := storage.PendingInbox(identity, authorize)
+		worker.queue.journal = &journal
+		for _, in := range restoredInputs[k] {
+			worker.queue.enqueue(in)
+		}
+		delete(restoredInputs, k)
 		recovery := recoveryWork{
 			state: storage.RestartRecovery(identity, authorize),
 			authorized: func(ctx context.Context) bool {
@@ -292,6 +320,10 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		item.update = id
 		outcome := "enqueued"
 		switch worker.queue.admit(item, time.Now()) {
+		case inboxStoreFailed:
+			admit("store_failed")
+			logger.Warn("Telegram pending input not saved")
+			return
 		case inboxStopped:
 			admit("inbox_stopped")
 			return
@@ -377,6 +409,14 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
+			if journaledInput(item) {
+				payload, err := json.Marshal(m)
+				if err != nil {
+					logger.Warn("Telegram pending input encoding failed")
+					return
+				}
+				item.pendingNative = string(payload)
+			}
 			item.dropPreview = previewInput(m.Text, m.Caption, item)
 			logTelegramUpdate(ctx, k, id, m.ID, "ingress", "routed")
 			enqueue(b, k, item, id)
@@ -491,6 +531,32 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			traceNames[chatID] = writer.add(chatID, traceStore)
 		}
 		stopTraceNames = writer.start(ctx)
+	}
+	pendingScopes, err := storage.PendingInputScopes(ctx, identity, authorize)
+	if err != nil {
+		return fmt.Errorf("load Telegram pending inboxes: %w", err)
+	}
+	for _, native := range pendingScopes {
+		key, err := keyForIdentity(native)
+		if err != nil {
+			continue
+		}
+		journal := storage.PendingInbox(native, authorize)
+		rows, err := journal.Load(ctx)
+		if err != nil {
+			return fmt.Errorf("load Telegram pending input: %w", err)
+		}
+		for _, row := range rows {
+			in, ok := restorePendingInput(row, key, userID, b.ID(), me, issued)
+			if !ok {
+				logger.Warn("Telegram saved input is not routable")
+				continue
+			}
+			restoredInputs[key] = append(restoredInputs[key], in)
+		}
+		if len(restoredInputs[key]) > 0 {
+			recoveryByTopic[key] = true
+		}
 	}
 	candidates, err := storage.RestartCandidates(ctx, identity, authorize)
 	if err != nil && ctx.Err() == nil {
@@ -724,6 +790,11 @@ func messageKey(m *models.Message) conversation.Key {
 }
 
 func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, session *conversation.Session, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
+	if groups, ok := media.scopedGroups(); ok {
+		defer queue.bindDownloads(ctx, func(ctx context.Context, in incoming) (string, error) {
+			return groups.receiveAttachmentPath(ctx, b, media, k, in)
+		})()
+	}
 	if media != nil {
 		ctx = conversation.WithImageStore(ctx, media.images)
 	}
@@ -753,6 +824,38 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 	var active *pendingQuestion
 	tickers := tickersIn(ctx)
 	completions := shellCompletionsIn(ctx)
+	// Only this worker owns menu state. Slow model calls and tools cannot block
+	// the platform controls, and command callbacks remain ordered per topic.
+	controlCtx, stopControls := context.WithCancel(ctx)
+	controlsDone := make(chan struct{})
+	go func(ctx context.Context) {
+		defer close(controlsDone)
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-queue.controls:
+				if item.generation != queue.epoch() {
+					continue
+				}
+				switch item.command {
+				case commandModel:
+					if item.menuClick == nil {
+						providerMenu.id = ""
+					}
+					modelMenu.serve(ctx, b, item.menuClick, logger)
+				case commandProviders:
+					if item.menuClick == nil {
+						modelMenu.id = ""
+					}
+					providerMenu.serveUsage(ctx, b, item.menuClick, logger)
+				case commandTicker:
+					serveTickerCommand(ctx, b, k, tickers, logger)
+				}
+			}
+		}
+	}(controlCtx)
+	defer func() { stopControls(); <-controlsDone }()
 	if tickers != nil {
 		announceCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -775,7 +878,8 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			case recovery.slots <- struct{}{}:
 			}
 		}
-		recovery.state.Resume(ctx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+		recoveryCtx, finish := queue.beginWork(ctx, 0)
+		recovery.state.Resume(recoveryCtx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
 			progress, err := announceRestart(ctx, b, k, previous)
 			if err == nil {
 				noteShutdownProgress(ctx, progress)
@@ -788,6 +892,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				active = sent
 			}
 		})
+		finish()
 		if recovery.slots != nil {
 			<-recovery.slots
 		}
@@ -803,73 +908,72 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			return
 		}
 		selected = incoming{}
-		logTelegramItem(ctx, k, item, "dispatch", "dequeued")
-		if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
-			if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
-				logger.Warn("Telegram group name update failed", zap.Error(err))
-			} else {
-				lastTitle = *item.chatName
+		workCtx, finish := queue.beginWork(ctx, item.generation)
+		func(ctx context.Context) {
+			defer finish()
+			if ctx.Err() != nil {
+				return
 			}
-		}
-		if tickers != nil {
-			tickers.display.noteMessage(item.messageID)
-		}
-		if item.command != "" {
-			if item.command == commandModel {
-				if item.menuClick == nil {
-					providerMenu.id = ""
+			item = queue.foldCompact(item, active)
+			logTelegramItem(ctx, k, item, "dispatch", "dequeued")
+			if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
+				if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
+					logger.Warn("Telegram group name update failed", zap.Error(err))
+				} else {
+					lastTitle = *item.chatName
 				}
-				modelMenu.serve(ctx, b, item.menuClick, logger)
-			} else if item.command == commandProviders {
-				if item.menuClick == nil {
-					modelMenu.id = ""
+			}
+			if tickers != nil {
+				tickers.display.noteMessage(item.messageID)
+			}
+			if item.command != "" {
+				if serveContextCommand(ctx, b, k, session, item.command, logger) {
+					closed := active
+					active = nil
+					if tickers != nil {
+						tickers.reset()
+					}
+					closed.close(ctx, b, 0, logger)
 				}
-				providerMenu.serveUsage(ctx, b, item.menuClick, logger)
-			} else if item.command == commandTicker {
-				serveTickerCommand(ctx, b, k, tickers, logger)
-			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
-				closed := active
+				return
+			}
+			if item.isQuestionInteraction(active) {
+				var selected uint8
+				if item.callback != nil {
+					selected = active.click(ctx, b, *item.callback, logger)
+					if selected == 0 {
+						return
+					}
+					item.text = selectedOptions(selected, len(active.spec.Options))
+				} else if !item.replyTo.matches(active) || item.attachment != nil {
+					return
+				}
+				if item.text == "" {
+					return
+				}
+				answered := active
 				active = nil
-				if tickers != nil {
-					tickers.reset()
-				}
-				closed.close(ctx, b, 0, logger)
+				item.questionContext = answered.history
+				item.textReply = nil
+				item.nativeReplyID = ""
+				answered.close(ctx, b, selected, logger)
 			}
+			if item.completion != nil {
+				serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
+				preferShell = false
+			} else {
+				var sent *pendingQuestion
+				sent, active = serveTurn(ctx, b, k, session, queue, item, logger, media, active)
+				if sent != nil {
+					issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
+					replaced := active
+					active = sent
+					replaced.close(ctx, b, 0, logger)
+				}
+			}
+		}(workCtx)
+		if item.command != "" {
 			continue
-		}
-		if item.isQuestionInteraction(active) {
-			var selected uint8
-			if item.callback != nil {
-				selected = active.click(ctx, b, *item.callback, logger)
-				if selected == 0 {
-					continue
-				}
-				item.text = selectedOptions(selected, len(active.spec.Options))
-			} else if !item.replyTo.matches(active) || item.attachment != nil {
-				continue
-			}
-			if item.text == "" {
-				continue
-			}
-			answered := active
-			active = nil
-			item.questionContext = answered.history
-			item.textReply = nil
-			item.nativeReplyID = ""
-			answered.close(ctx, b, selected, logger)
-		}
-		if item.completion != nil {
-			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
-			preferShell = false
-		} else {
-			var sent *pendingQuestion
-			sent, active = serveTurn(ctx, b, k, session, queue, item, logger, media, active)
-			if sent != nil {
-				issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
-				replaced := active
-				active = sent
-				replaced.close(ctx, b, 0, logger)
-			}
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
@@ -947,9 +1051,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			keepTyping(turnCtx, b, k, typingRefresh)
 		}()
 	}
-	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
+	progressCtx, stopProgress := conversation.FinalDelivery(ctx, true)
 	progress := startTurnProgress(progressCtx, b, k)
 	modelCtx := conversation.WithInitialAuthoredInput(progress.observe(turnCtx), item.authoredInput())
+	var pendingReceipts *conversation.PendingInputReceipts
+	if queue.journal != nil {
+		modelCtx, pendingReceipts = conversation.WithPendingInputReceipts(modelCtx, queue.journal.Acknowledge)
+		item.includeReceipts(pendingReceipts)
+	}
+
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {
@@ -957,9 +1067,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	tickers := tickersIn(ctx)
 	var silentReason string
-	modelCtx = tools.WithTelegramTurn(modelCtx)
+	modelCtx = tools.WithAttachmentQuery(tools.WithTelegramTurn(modelCtx), queue.downloadScope(item.generation))
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
-	accepted := 0
 	closePendingQuestion := func() {
 		closed := active
 		active = nil
@@ -1005,20 +1114,36 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var resumedSavedSources []int64
 	var resumedEvaluated int64
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { resumedEvaluated = id })
+	modelCtx, markCompact := conversation.WithBatchCompact(modelCtx, func(err error) {
+		if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+			progress.reportLine(progressLine{text: "上下文压缩失败，将尝试使用原历史发送本批消息。", at: time.Now()})
+		}
+	})
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
-		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
-		accepted += len(followUps)
+		var followUps []incoming
+		if item.compactBatch != nil {
+			markCompact()
+			followUps = *item.compactBatch
+			item.compactBatch = nil
+		} else {
+			followUps = queue.drainCurrent(item.generation, followUpQuestion)
+		}
 		persistableFollowUps = persistableFollowUps[:0]
 		var batch []conversation.UserInput
 		for _, followUp := range followUps {
+			if followUp.command == commandCompact {
+				markCompact()
+				continue
+			}
+			followUp.includeReceipts(pendingReceipts)
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
 			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})
 			if strings.TrimSpace(text) != "" {
 				persistableFollowUps = append(persistableFollowUps, followUp)
 			}
-			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect
+			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect && followUp.attachment == nil
 			canAttach = canAttach || (followUp.directText || followUp.artifactText) && !quoted
 			if !allowStandaloneShell {
 				standaloneShell.Store(false)
@@ -1183,7 +1308,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				}
 			}
 		}
-	} else if item.attachment != nil {
+	} else if item.download == nil && item.attachment != nil {
 		if groups, ok := media.scopedGroups(); ok && (item.attachment.receiptKind() == "document" || item.attachment.kind == "voice") {
 			item.text, err = groups.receiveAttachment(turnCtx, b, media, k, item)
 		} else {
@@ -1224,7 +1349,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if item.restart {
 				waitTickers = nil
 			}
-			return queue.waitFor(ctx, waitTickers, accepted < maxFollowUps, followUpQuestion, turnLogger)
+			return queue.waitFor(ctx, waitTickers, true, followUpQuestion, turnLogger)
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			reply.question = newPendingQuestion(k, spec)
@@ -1261,9 +1386,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 					}
 				})
 			}
-			reply.text, _, err = session.ReplyToTicker(modelCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
-				return prepare(ctx, key, min(limit, 1))
-			})
+			reply.text, _, err = session.ReplyToTicker(modelCtx, prepare)
 		} else if item.restart {
 			if recovery.state != nil {
 				recovery.state.LogResumeTurn(ctx, turnID)
@@ -1295,10 +1418,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		completed = true
 		return nil, active
 	}
-	deliveryCtx := ctx
-	if err == nil && savedFinal {
-		deliveryCtx = conversation.ShutdownGrace(ctx)
-	}
+	deliveryCtx, releaseDelivery := conversation.FinalDelivery(ctx, err == nil && savedFinal)
+	defer releaseDelivery()
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
 	}

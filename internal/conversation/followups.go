@@ -9,7 +9,14 @@ import (
 
 type followUpKey struct{}
 
-// WithFollowUpSource supplies pending user messages at model or tool boundaries.
+// HasFollowUpSource distinguishes a queued dialogue round from standalone
+// inference (including compaction), which has no inbox to regroup on a 429.
+func HasFollowUpSource(ctx context.Context) bool {
+	source, _ := ctx.Value(followUpKey{}).(followUpSource)
+	return source.take != nil || source.inputs != nil
+}
+
+// WithFollowUpSource supplies pending user messages at model request boundaries.
 // The source must not block waiting for new input. Calls are serial within a reply.
 func WithFollowUpSource(ctx context.Context, take func() ([]string, error)) context.Context {
 	if take == nil {
@@ -61,7 +68,7 @@ func (source followUpSource) collect() ([]UserInput, []string, error) {
 }
 
 // TakeFollowUps returns newly available user messages in arrival order.
-// Providers call it before new work and before accepting a generated answer.
+// Providers call it only when preparing a request, not while processing its response.
 // An error terminates the reply immediately.
 func TakeFollowUps(ctx context.Context) ([]string, error) {
 	if err := ctx.Err(); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
@@ -175,11 +176,11 @@ func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment, a
 
 // download holds a common slot through consumption. The caller enforces max
 // on bytes read from the body as well as its own file or image validation.
-func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment, max int64, consume func(context.Context, io.Reader, int64, string) error) error {
+func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment, limit int64, consume func(context.Context, io.Reader, int64, string) error) error {
 	if m == nil || m.http == nil || a == nil || a.size < 0 || len(a.id) == 0 || len(a.id) > 512 {
 		return errReceiveMedia
 	}
-	if a.size > max {
+	if a.size > limit {
 		return errMediaDownloadLimit
 	}
 	ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
@@ -192,7 +193,7 @@ func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment
 	if err != nil || file == nil || !validTelegramFilePath(file.FilePath) || file.FileSize < 0 {
 		return errReceiveMedia
 	}
-	if file.FileSize > max {
+	if file.FileSize > limit {
 		return errMediaDownloadLimit
 	}
 	// Only the configured Bot API endpoint can supply the URL. Treat the
@@ -211,13 +212,13 @@ func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment
 		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
 		return errReceiveMedia
 	}
-	if resp.ContentLength > max {
+	if resp.ContentLength > limit {
 		return errMediaDownloadLimit
 	}
 	if resp.ContentLength > 0 && file.FileSize > 0 && resp.ContentLength != file.FileSize {
 		return errReceiveMedia
 	}
-	return consume(ctx, resp.Body, file.FileSize, file.FilePath)
+	return consume(ctx, inboundfiles.Count(ctx, resp.Body, max(file.FileSize, resp.ContentLength)), file.FileSize, file.FilePath)
 }
 
 func validTelegramFilePath(path string) bool {

@@ -35,7 +35,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 			if b.questions != nil {
 				b.questions.close(ctx, scopeFor(b.cfg, in))
 			}
-			notice = "已开启新对话。"
+			notice = "本会话已重置。"
 		}
 	case chatcommands.Compact:
 		var result conversation.CompactionResult

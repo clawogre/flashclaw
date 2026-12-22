@@ -8,6 +8,55 @@ import (
 // ErrRequestPrefixUnchanged means compaction could not shorten the prior history.
 var ErrRequestPrefixUnchanged = errors.New("prior history could not be shortened")
 
+// A queued /compact belongs to the batch just detached from the inbox. Only
+// channel command parsing can mark it; model-visible text never triggers it.
+type batchCompactKey struct{}
+type prefixEditorKey struct{}
+type batchCompact struct {
+	pending bool
+	report  func(error)
+}
+
+// WithBatchCompact binds a serial turn-local signal, not a second queue.
+func WithBatchCompact(ctx context.Context, report func(error)) (context.Context, func()) {
+	state := &batchCompact{report: report}
+	return context.WithValue(ctx, batchCompactKey{}, state), func() { state.pending = true }
+}
+
+// WithPrefixEditor binds the provider's live wire transcript for one request.
+func WithPrefixEditor(ctx context.Context, replace func([]Message) error) context.Context {
+	return context.WithValue(ctx, prefixEditorKey{}, replace)
+}
+
+func applyBatchCompact(ctx context.Context) error {
+	state, _ := ctx.Value(batchCompactKey{}).(*batchCompact)
+	if state == nil || !state.pending {
+		return nil
+	}
+	state.pending = false
+	recovery, _ := ctx.Value(requestRecoveryKey{}).(requestRecovery)
+	replace, _ := ctx.Value(prefixEditorKey{}).(func([]Message) error)
+	var err error
+	if recovery.compact == nil || replace == nil {
+		err = ErrCompaction
+	} else {
+		var prefix []Message
+		prefix, err = recovery.compact()
+		if err == nil {
+			err = replace(prefix)
+		}
+	}
+	if ended := ctx.Err(); ended != nil {
+		return ended
+	}
+	if state.report != nil {
+		state.report(err)
+	}
+	// Encoding below decides whether the entire batch fits the original
+	// transcript when compression failed. Do not drain the inbox a second time.
+	return nil
+}
+
 type requestRecoveryKey struct{}
 
 type requestRecovery struct {

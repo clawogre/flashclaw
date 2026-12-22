@@ -6,17 +6,18 @@ import (
 	"slices"
 	"strings"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 )
 
-const maxFollowUps = 8
-
 func (in incoming) followUpText() bool {
-	return in.command == "" && in.postNotice == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
+	return in.command == "" && in.postNotice == "" && !in.image && (in.download != nil || !in.hasFileCandidate() && in.text != "") && (in.group || in.privateAuthorized)
 }
 
 type turnInputOptions struct {
+	pendingID         int64
+	reportCompact     func(error)
 	bound             *scopedTurnTickers
 	claimed           func() bool
 	report            func([]string)
@@ -28,6 +29,16 @@ type turnInputOptions struct {
 
 func (work laneWork) followUpText() bool {
 	return work.timer == nil && work.shell == nil && work.message.followUpText()
+}
+
+// pendingTimer excludes the timer currently executing in this lane.
+func (l *lane) pendingTimer() *tickerWake {
+	for _, scheduled := range l.wakes {
+		if scheduled.work.timer != nil {
+			return scheduled.work.timer
+		}
+	}
+	return nil
 }
 
 func (l *lane) leadingSelectionEdits() int {
@@ -44,7 +55,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}
+	ctx = tools.WithAttachmentQuery(ctx, turn.downloads)
 	q, l := turn.inbox, turn.lane
+	var pendingReceipts *conversation.PendingInputReceipts
+	if q.journal != nil {
+		ctx, pendingReceipts = conversation.WithPendingInputReceipts(ctx, q.journal(scope).Acknowledge)
+		pendingReceipts.Include(opts.pendingID)
+	}
 	timerReady, timerObserved := false, false
 	if bound := opts.bound; bound != nil {
 		ctx = conversation.WithRecordedFeishuTickerSource(ctx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
@@ -52,10 +69,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				return "", nil
 			}
 			q.mu.Lock()
-			var wake *tickerWake
-			if len(l.waiting) != 0 {
-				wake = l.waiting[0].timer
-			}
+			wake := l.pendingTimer()
 			q.mu.Unlock()
 			if wake == nil || wake.mapping.Key != key || wake.mapping.Scope != scope {
 				return "", nil
@@ -64,8 +78,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if err == nil {
 				timerReady = false
 			}
-			// Keep the wake at the head. It can retry an unclaimed batch after the
-			// current turn, and text behind it cannot overtake it.
+			// Keep the standalone wake scheduled in case more events remain.
 			return input, err
 		})
 	}
@@ -81,13 +94,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	canTake := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&
-			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
+			len(l.waiting) != 0
 	}
 	commandPending := func() bool {
 		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 	}
 	fileCheckPending := func() bool {
-		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !headSeparate()
+		return opts.inspectFile != nil && canTake() && l.waiting[0].message.download == nil && l.waiting[0].message.pendingFileCheck() && !headSeparate()
 	}
 	// Only the lane worker commits the lookup result. Admission can only append.
 	// Return true if the head was discarded and the next item needs checking.
@@ -131,12 +144,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return false
 		}
 		i := l.leadingSelectionEdits()
-		if i == 0 || i == len(l.waiting) || (l.shell != nil && l.shellAhead >= 0 && l.shellAhead <= i) {
+		if i == 0 || i == len(l.waiting) {
 			return false
 		}
 		work := l.waiting[i]
 		return separate(work.message) || (work.followUpText() && canTake())
 	}
+	ctx, markCompact := conversation.WithBatchCompact(ctx, opts.reportCompact)
 	var batchIDs []string
 	var savedCandidates []incoming
 	logCtx := ctx // Includes the model turn ID, unlike the lane's base context.
@@ -155,7 +169,34 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		batchIDs = batchIDs[:0]
 		savedCandidates = savedCandidates[:0]
 		var batch []conversation.UserInput
+		appendInput := func(in incoming) {
+			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
+			batchIDs = append(batchIDs, in.id)
+			if opts.observeFollowUp != nil {
+				opts.observeFollowUp(in)
+			}
+			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
+				savedCandidates = append(savedCandidates, in)
+			}
+			pendingReceipts.Include(in.pendingID)
+			batch = append(batch, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+		}
+		if turn.compactBatch != nil {
+			markCompact()
+			for _, in := range *turn.compactBatch {
+				appendInput(in)
+			}
+			turn.compactBatch = nil
+			return batch, nil
+		}
 		for turn.Err() == nil {
+			if canTake() && l.waiting[0].message.command == chatcommands.Compact {
+				in := l.pop().message
+				q.pending--
+				l.consumed = append(l.consumed, in.id)
+				markCompact()
+				continue
+			}
 			select {
 			case in := <-fileChecked:
 				clearFileCheck()
@@ -173,15 +214,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
-			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
-			batchIDs = append(batchIDs, in.id)
-			if opts.observeFollowUp != nil {
-				opts.observeFollowUp(in)
-			}
-			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
-				savedCandidates = append(savedCandidates, in)
-			}
-			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+			appendInput(in)
 		}
 		return batch, nil
 	})
@@ -221,7 +254,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				reason = tools.WaitCommand
 			case !explicit && queuedBehindSelectionEdits():
 				reason = tools.WaitQueuedTurn
-			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
+			case opts.bound != nil && !timerObserved && l.pendingTimer() != nil:
 				reason = tools.WaitTicker
 			case fileChecked == nil && fileCheckPending() && (explicit || l.waiting[0].message.id != skippedFileCheck):
 				startFileCheck()

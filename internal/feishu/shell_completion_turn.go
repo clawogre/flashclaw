@@ -26,7 +26,7 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 	return conversation.WithRecordedShellCompletionSource(ctx, func(ctx context.Context, id int64, limit int) ([]conversation.ShellCompletion, error) {
 		turn.inbox.mu.Lock()
 		l := turn.lane
-		ready := l.shell != nil && *l.shell == mapping && l.shellAhead == 0
+		ready := len(l.wakes) != 0 && l.wakes[0].ahead == 0 && l.wakes[0].work.shell != nil && *l.wakes[0].work.shell == mapping
 		turn.inbox.mu.Unlock()
 		if !ready || !b.matchesAuthorizedScope(ctx, mapping.Key, mapping.Scope) {
 			return nil, nil

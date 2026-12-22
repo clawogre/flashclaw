@@ -84,6 +84,9 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 	if err != nil {
 		return nil, err
 	}
+	if err := applyBatchCompact(ctx); err != nil {
+		return nil, err
+	}
 	appendUser(followUps)
 	body, err := encode()
 	if err != nil {
@@ -146,9 +149,9 @@ func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes
 	var commit func(context.Context) error
 	prepare := func(body []byte) error {
 		room := maxBytes() - len(body)
-		limit := min(tickerRequestLimit(room), maxRecordedTickerEvents)
+		limit := min(tickerRequestLimit(room), MaxPendingTickerEvents)
 		if TickerRequestProbe(ctx) != nil {
-			limit = maxRecordedTickerEvents
+			limit = MaxPendingTickerEvents
 		}
 		var err error
 		input, commit, err = gate.prepare(withTickerRequestRoom(ctx, room), max(1, limit))

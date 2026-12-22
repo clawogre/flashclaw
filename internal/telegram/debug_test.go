@@ -66,8 +66,8 @@ func TestDebugSnapshotTracksHandoffAndConversation(t *testing.T) {
 	require.True(t, ok)
 	q.beginDebugTurn(t.Context(), item.messageID, "synthetic-turn")
 	require.True(t, q.enqueue(incoming{messageID: 101, text: "synthetic supplement"}))
+	require.Len(t, q.drainFollowUps(nil), 1)
 	require.True(t, q.enqueue(incoming{messageID: 102, text: "synthetic next"}))
-	require.Len(t, q.drainFollowUps(1, nil), 1)
 	require.Equal(t, 102, q.holdNext().messageID)
 	q.handoff(incoming{restart: true})
 	s := q.takeDebugSnapshot(key, 103)
@@ -187,11 +187,11 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 			return "", ctx.Err()
 		})
 
-		// The first attachment prevents follow-up admission without waking wait_for.
+		// Inline photos require staging in their own turn. They do not wake the wait.
 		batch := make([]models.Update, 0, topicQueue+10)
 		for i := range topicQueue {
 			u := update(int64(i+2), i+101, thread, group, user, "")
-			u.Message.Document = &models.Document{FileID: "synthetic-file"}
+			u.Message.Photo = []models.PhotoSize{{FileID: "synthetic-photo", Width: 1, Height: 1}}
 			batch = append(batch, u)
 		}
 		add := func(chat int64, topic int, text string, edit func(*models.Message)) {

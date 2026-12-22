@@ -132,7 +132,7 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 		if err == nil {
 			queue.clearDebugTool()
 		}
-		notice = "已开启新对话。"
+		notice = "本会话已重置。"
 	case commandCompact:
 		progress := startTurnProgress(ctx, b, k)
 		var result conversation.CompactionResult

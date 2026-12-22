@@ -49,10 +49,7 @@ func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
 		q.admit(member("B", 30, ""), now) != inboxFull {
 		t.Fatal("full queue lost or duplicated a reserved album")
 	}
-	if q.popAt(now.Add(950*time.Millisecond)) != (incoming{}) {
-		t.Fatal("album or later messages escaped the quiet window")
-	}
-	sealed := q.popAt(now.Add(time.Second))
+	sealed := q.pop()
 	require.NotNil(t, sealed.album)
 	require.Equal(t, 12, sealed.messageID, "album envelope")
 	require.Len(t, sealed.album.members, 3)
@@ -62,33 +59,16 @@ func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
 	require.NotNil(t, otherAlbum.album)
 	require.Len(t, otherAlbum.album.members, 1)
 	require.Equal(t, 90, otherAlbum.messageID, "album IDs crossed topic queues")
-	if q.admit(first, now.Add(2*time.Second)) != inboxDuplicate ||
-		q.admit(member("A", 13, ""), now.Add(2*time.Second)) != inboxLateAlbum ||
-		q.popAt(now.Add(2*time.Second)).messageID != 101 ||
-		q.admit(member("C", 31, ""), now.Add(2*time.Second)) != inboxAccepted {
-		t.Fatal("late album reopened or next distinct album failed")
+	require.Equal(t, inboxDuplicate, q.admit(first, now))
+	require.Equal(t, inboxAccepted, q.admit(member("A", 13, ""), now))
+	for i := 1; i < topicQueue; i++ {
+		require.Equal(t, 100+i, q.pop().messageID)
 	}
-
-	delayed := newTopicInbox()
-	if delayed.admit(member("queued", 1, ""), now) != inboxAccepted ||
-		delayed.admit(member("queued", 2, ""), now.Add(time.Second)) != inboxAccepted ||
-		delayed.popAt(now.Add(1100*time.Millisecond)) != (incoming{}) {
-		t.Fatal("a queued member within the hard limit did not renew the quiet window")
-	}
-	if delayed.admit(member("queued", 3, ""), now.Add(albumHardWindow)) != inboxLateAlbum {
-		t.Fatal("admitted a member beyond the hard window")
-	}
-	if failed := delayed.popAt(now.Add(albumHardWindow)); failed.album == nil || !failed.album.failed {
-		t.Fatal("known late member left a partially deliverable album")
-	}
-
-	hard := newTopicInbox()
-	for i := range 6 {
-		if hard.admit(member("hard", i+1, ""), now.Add(time.Duration(i)*550*time.Millisecond)) != inboxAccepted {
-			t.Fatal("hard-window member rejected early")
-		}
-	}
-	require.NotNil(t, hard.popAt(now.Add(albumHardWindow)).album, "quiet updates extended the hard window")
+	next := q.pop()
+	require.NotNil(t, next.album)
+	require.Len(t, next.album.members, 1)
+	assert.Equal(t, 13, next.album.members[0].messageID)
+	assert.Equal(t, inboxDuplicate, q.admit(first, now))
 }
 
 func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
@@ -153,9 +133,6 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				}
 			}
 
-			if q.popAt(now.Add(300*time.Millisecond)) != (incoming{}) {
-				t.Fatal("album became available before the quiet window elapsed")
-			}
 			downloads := 0
 			media.http = &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
 				if downloads >= len(bodies) || !strings.HasSuffix(r.URL.Path, fmt.Sprintf("/photos/%d.png", downloads)) {

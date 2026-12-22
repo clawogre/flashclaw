@@ -20,7 +20,7 @@ import (
 	"flashclaw/internal/storage/sqlite/db"
 )
 
-const maxPendingEvents = 256
+const maxPendingEvents = conversation.MaxPendingTickerEvents
 
 // Preserve the legacy phase and use the same representable clock range.
 func tickerTimeInRange(at time.Time) bool {
@@ -270,7 +270,7 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 	if err := s.check(scope); err != nil {
 		return 0, nil, err
 	}
-	if limit < 1 || limit > 8 {
+	if limit < 1 || limit > maxPendingEvents {
 		return 0, nil, errors.New("invalid ticker claim size")
 	}
 	var turnID int64

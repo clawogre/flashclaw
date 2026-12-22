@@ -160,9 +160,9 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		for i := range maxPerChat - 1 {
-			send(true, "oc_group", fmt.Sprintf("om_reset%d", i), "/new")
+			send(true, "oc_group", fmt.Sprintf("om_compact%d", i), "/compact")
 		}
-		congested := questionTextEvent(t, true, "oc_group", "om_rejected", "", "/new")
+		congested := questionTextEvent(t, true, "oc_group", "om_rejected", "", "/compact")
 		require.ErrorIs(t, b.receiver(q)(ctx, congested), errBusy)
 		group, modelFields := sample(true, "oc_group", "om_modelDebug")
 		assert.Contains(t, group, "当前阶段：等待模型 · 2s")
@@ -185,7 +185,7 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		close(privateRelease)
 		close(groupDelivery)
 		q.workers.Wait()
-		require.Len(t, posts, maxPerChat+1)
+		require.Len(t, posts, 3) // Two replies and one coalesced /compact receipt.
 		for len(posts) != 0 {
 			<-posts
 		}
@@ -197,6 +197,10 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		idle, _ = sample(false, "oc_private", "om_recent")
 		assert.Contains(t, idle, "回合关联：最近回合")
 		assert.Contains(t, idle, "参数：\n```json\n"+`{"seconds":51}`+"\n```")
+		send(true, "oc_group", "om_reset", "/new")
+		q.workers.Wait()
+		require.Len(t, posts, 1)
+		assert.Contains(t, (<-posts).post, "本会话已重置。")
 		reset, _ := sample(true, "oc_group", "om_afterReset")
 		assert.Contains(t, reset, "当前阶段：空闲")
 		assert.Contains(t, reset, "最近函数调用：无")

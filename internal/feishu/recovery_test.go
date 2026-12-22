@@ -337,7 +337,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 		{name: "private interrupted and edited"},
 		{name: "private interrupted and restarted on same version", sameVersion: true},
 		{name: "group interrupted and fallback", group: true, rejectedEdit: true},
-		{name: "queued work dropped after final", group: true, complete: true, queued: true},
+		{name: "queued work retained after final", group: true, complete: true, queued: true},
 		{name: "final without dropped work", complete: true},
 		{name: "revoked group", group: true, revoked: true},
 		{name: "no acknowledged shutdown or restart progress", failCreate: true},
@@ -414,7 +414,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			started := make(chan struct{})
 			finish := make(chan struct{})
 			b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-				dispatched, release, err := conversation.DispatchModelRequest(ctx)
+				dispatched, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
 				if err != nil {
 					return "", err
 				}
@@ -444,8 +444,8 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			if tc.queued {
 				queued := fixtureEvent(t)
 				fixtureGroup(queued.Event.Message)
-				queued.Event.Message.MessageId = new("om_discard")
-				queued.Event.Message.Content = new(`{"text":"@_user_1 drop this text"}`)
+				queued.Event.Message.MessageId = new("om_retained")
+				queued.Event.Message.Content = new(`{"text":"@_user_1 retain this text"}`)
 				require.NoError(t, b.receiver(q)(ctx, queued))
 			}
 			stop()
@@ -457,19 +457,21 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				assert.Equal(t, "post", post.kind)
 				assert.Contains(t, post.content, "complete answer")
 			}
-			if !tc.complete || tc.queued {
+			if !tc.complete {
 				progress := receive(t, outputs)
 				assert.Equal(t, "interactive", progress.kind)
-				if tc.queued {
-					assert.Contains(t, progress.content, "已丢弃消息")
-				} else {
-					assert.Contains(t, progress.content, red)
-				}
+				assert.Contains(t, progress.content, red)
+			}
+			if tc.queued {
+				rows, err := q.journal(scope).Load(ctx)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, "om_retained", rows[0].NativeKey)
 			}
 			assert.Empty(t, outputs)
 			candidates, err := channels.RestartCandidates(ctx, identity, b.authorizeIdentity)
 			require.NoError(t, err)
-			if tc.complete && !tc.queued {
+			if tc.complete {
 				require.Empty(t, candidates)
 			} else {
 				require.Equal(t, []sqlite.Identity{identity}, candidates)
@@ -538,7 +540,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			restarted.workers.Wait()
 			rows := readRecovery()
 			switch {
-			case tc.complete && !tc.queued:
+			case tc.complete:
 				assert.Empty(t, rows)
 			case tc.revoked:
 				require.Len(t, rows, 2)
@@ -548,7 +550,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			default:
 				assertRestartFileLog(t, rows, identity, !tc.complete, "acknowledged")
 			}
-			if tc.revoked || tc.complete && !tc.queued {
+			if tc.revoked || tc.complete {
 				assert.Empty(t, calls)
 				assert.Empty(t, outputs)
 				return

@@ -224,7 +224,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		case IsUnboundedSummaryInput(operation) && resp.StatusCode == http.StatusRequestEntityTooLarge:
 			return choice, conversation.ErrCompactionInputTooLarge
 		default:
-			return choice, fmt.Errorf("Gemini inference HTTP status %d", resp.StatusCode)
+			return choice, MarkHTTPRejection(resp, fmt.Errorf("Gemini inference HTTP status %d", resp.StatusCode))
 		}
 	}
 	phase = "decode_response"

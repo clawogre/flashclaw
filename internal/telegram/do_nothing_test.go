@@ -103,13 +103,12 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			req := waitTicker(t, ctx, requests)
 			require.Len(t, req.items, 1)
 			require.Equal(t, "user", req.items[0].kind)
-			first := req.items[0].text
+			live := req.items[0].text
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
 			req = waitTicker(t, ctx, requests)
-			require.Len(t, req.items, 4)
-			require.Equal(t, "user", req.items[3].kind)
-			second := req.items[3].text
-			live := first + "\n\n" + second
+			require.Len(t, req.items, 3)
+			require.Equal(t, live, req.items[0].text)
+			require.Less(t, strings.Index(live, `"name":"report"`), strings.Index(live, `"name":"second"`))
 			if !strings.Contains(live, `"name":"report"`) || !strings.Contains(live, `"name":"second"`) || !req.tools["manage_ticker"] {
 				t.Fatalf("timer-only input = %q, tools = %v", live, req.tools)
 			}
@@ -132,9 +131,8 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			// been handled. The next message can now start its own turn.
 			require.True(t, queue.enqueue(incoming{messageID: 1, text: "Next request"}))
 			req = waitTicker(t, ctx, requests)
-			require.Len(t, req.items, 7)
-			require.Equal(t, first, liveTickerHistory(t, req.items[0].text))
-			require.Equal(t, second, liveTickerHistory(t, req.items[3].text))
+			require.Len(t, req.items, 6)
+			require.Equal(t, live, liveTickerHistory(t, req.items[0].text))
 			require.Equal(t, tickerTestItem{kind: "call", id: "list", text: "manage_ticker"}, req.items[1])
 			require.Equal(t, "result", req.items[2].kind)
 			require.Equal(t, "list", req.items[2].id)
@@ -142,7 +140,7 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 				{"call", "done", "do_nothing"},
 				{"result", "done", `{"status":"handled"}`},
 				{kind: "user", text: "Next request"},
-			}, req.items[4:])
+			}, req.items[3:])
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Next answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
@@ -154,7 +152,7 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 	}
 }
 
-func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
+func TestTelegramTickerCompletesDoNothingBeforeQueuedInput(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			lane := openTestLane(t, tickerTestKey)
@@ -172,19 +170,21 @@ func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 			const followUp = "Add this to the current request."
 			require.True(t, queue.enqueue(incoming{messageID: 102, text: followUp}))
 			first.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"stale", "do_nothing", `{"reason":"Stale completion"}`},
+				{"handled", "do_nothing", `{"reason":"Timer handled"}`},
 			}}
 			second := waitTicker(t, ctx, requests)
-			require.Equal(t, []tickerTestItem{first.items[0], {kind: "user", text: followUp}}, second.items)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "↪️ 已接入补充", "")
+			require.Len(t, second.items, 4)
+			require.Equal(t, timerInput, liveTickerHistory(t, second.items[0].text))
+			require.Equal(t, []tickerTestItem{{"call", "handled", "do_nothing"}, {"result", "handled", `{"status":"handled"}`}, {kind: "user", text: followUp}}, second.items[1:])
 			second.reply <- tickerTestResponse{text: "Updated answer"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Updated answer", "")
+			progress := tickerProgressBeforeReply(t, ctx, outputs, "Updated answer")
+			require.Contains(t, progress, "💤 Timer handled")
 
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			checkTickerArchive(t, turns, []conversation.Turn{{
-				User: timerInput + "\n\n" + followUp, Assistant: "Updated answer",
-			}})
-			require.Empty(t, turns[0].ToolRounds)
+				User: timerInput,
+			}, {User: followUp, Assistant: "Updated answer"}})
+			require.Len(t, turns[0].ToolRounds, 1)
 		})
 	}
 }

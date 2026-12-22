@@ -235,8 +235,8 @@ func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
 		cancelDuringWrite bool
 	}{
 		{checkpoint: "before request"},
-		{checkpoint: "before accepting final answer", requests: 1, cancelDuringWrite: true},
-		{checkpoint: "between tools", requests: 1, tools: 1},
+		{checkpoint: "canceled during initial write", cancelDuringWrite: true},
+		{checkpoint: "before continuation", requests: 1, tools: 2},
 	} {
 		t.Run(tc.checkpoint, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

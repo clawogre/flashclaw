@@ -110,7 +110,7 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					// The timer turn's final checkpoint must leave the queue behind
 					// the first ineligible item for the normal worker handoff.
 					media := incoming{messageID: 21, attachment: &attachment{kind: "document"}}
-					command := incoming{messageID: 22, command: commandNew}
+					command := incoming{messageID: 22, command: commandCompact}
 					later := incoming{messageID: 23, text: "After the command"}
 					for _, queued := range []incoming{media, command, later} {
 						require.True(t, queue.enqueue(queued))
