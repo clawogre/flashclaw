@@ -116,7 +116,7 @@ func TestFeishuIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	q := newInbox(ctx, b.cfg, func(_ context.Context, in incoming) {
-		if in.id == "om_old_work" {
+		if in.id == "om_oldwork" {
 			close(started)
 			select {
 			case <-release:
@@ -129,10 +129,12 @@ func TestFeishuIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
 	q.journal = func(scope feishuScope) sqlite.PendingInbox {
 		return channels.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
 	}
-	for _, item := range []struct{ id, text string }{{"om_old_work", "old worker"}, {"om_switch", "/new 无痕"}, {"om_a", "A"}} {
+	for _, item := range []struct{ id, text string }{{"om_oldwork", "old worker"}, {"om_switch", "/new 无痕"}, {"om_after", "A"}} {
 		evt := questionTextEvent(t, false, "oc_private", item.id, "", item.text)
+		_, accepted := accept(b.cfg, evt)
+		require.True(t, accepted, "invalid fixture event %s", item.id)
 		require.NoError(t, b.receiver(q)(ctx, evt))
-		if item.id == "om_old_work" {
+		if item.id == "om_oldwork" {
 			receive(t, started)
 		}
 	}
