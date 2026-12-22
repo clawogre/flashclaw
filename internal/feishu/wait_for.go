@@ -34,8 +34,9 @@ type turnInputOptions struct {
 	observeSavedInput  func(incoming)
 }
 
-func (work laneWork) followUpText() bool {
-	return work.timer == nil && work.shell == nil && work.message.followUpText()
+func (work laneWork) followsUp(allowImages bool) bool {
+	return work.timer == nil && work.shell == nil &&
+		(work.message.followUpText() || allowImages && work.message.followUpImage())
 }
 
 // pendingTimer excludes the timer currently executing in this lane.
@@ -143,7 +144,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		fileChecked = nil
 	}
 	followUp := func(work laneWork) bool {
-		return work.followUpText() || opts.loadImages != nil && work.message.followUpImage()
+		return work.followsUp(opts.loadImages != nil)
 	}
 	eligible := func() bool {
 		return canTake() && followUp(l.waiting[0]) && !headSeparate()

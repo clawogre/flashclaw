@@ -225,6 +225,21 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 
 const followUpMissingImage = "【飞书平台提示：本条消息的正文图片未收到。】"
 
+func (b bot) reportMissingBatchImage(ctx context.Context, key conversation.Key, scope feishuScope, in incoming) {
+	if ctx.Err() != nil || b.reply == nil {
+		return
+	}
+	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+	defer cancel()
+	if b.scoped.Authorize(request, feishuIdentity(scope), key) != nil {
+		return
+	}
+	in.replyUUIDSuffix = "\x00follow_up_image_failure"
+	if b.reply(request, in, richText("这条消息的正文图片未收到，文字和本批其他消息照常处理。请重新发送图片。")) != nil {
+		b.logger.Warn("Feishu batch image notice failed")
+	}
+}
+
 // Bind the authorized image store even if this conversation did not contain
 // images when the turn started. This does not enable image tools.
 func (b bot) withFollowUpImages(ctx context.Context, key conversation.Key, scope feishuScope, pending *sync.WaitGroup, opts turnInputOptions) (context.Context, turnInputOptions) {
@@ -242,20 +257,7 @@ func (b bot) withFollowUpImages(ctx context.Context, key conversation.Key, scope
 		return b.ingestInboundImages(request, in, images)
 	}
 	opts.reportImageFailure = func(in incoming) {
-		pending.Go(func() {
-			if ctx.Err() != nil || b.reply == nil {
-				return
-			}
-			request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
-			defer cancel()
-			if b.scoped.Authorize(request, feishuIdentity(scope), key) != nil {
-				return
-			}
-			in.replyUUIDSuffix = "\x00follow_up_image_failure"
-			if b.reply(request, in, richText("这条消息的正文图片未收到，文字和本批其他消息照常处理。请重新发送图片。")) != nil {
-				b.logger.Warn("Feishu follow-up image notice failed")
-			}
-		})
+		pending.Go(func() { b.reportMissingBatchImage(ctx, key, scope, in) })
 	}
 	return ctx, opts
 }

@@ -360,7 +360,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		firstAfterSelectionEdits := q.questions != nil && len(l.waiting) > 1 &&
 			l.leadingSelectionEdits() == len(l.waiting)-1
 		if work.message.command != "" || firstAfterSelectionEdits || len(l.waiting) == 1 &&
-			(work.message.questionClick != nil || work.followUpText() || work.message.followUpImage() || work.message.pendingFileCheck()) {
+			(work.message.questionClick != nil || work.followsUp(true) || work.message.pendingFileCheck()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -387,7 +387,7 @@ func (q *inbox) foldCompact(scope feishuScope, l *lane, work laneWork) (laneWork
 	for len(l.waiting) > 0 {
 		head := l.waiting[0]
 		in := head.message
-		if in.command != chatcommands.Compact && (!head.followUpText() || in.questionClick != nil || q.questions != nil && q.questions.separateText(scope, in)) {
+		if in.command != chatcommands.Compact && (!head.followsUp(true) || in.questionClick != nil || q.questions != nil && q.questions.separateText(scope, in)) {
 			break
 		}
 		in = l.pop().message

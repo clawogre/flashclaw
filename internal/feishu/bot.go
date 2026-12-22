@@ -278,11 +278,30 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	images, imageErr := b.turnImages(ctx, key, scope, in.image || workspace != "")
 	var imageIDs []string
 	if images != nil && in.image {
-		imageIDs, imageErr = b.ingestInboundImages(ctx, in, images)
+		if queueTurn.compactBatch != nil {
+			request, cancel := context.WithTimeout(ctx, imageRequestLimit)
+			imageIDs, imageErr = b.ingestInboundImages(request, in, images)
+			cancel()
+		} else {
+			imageIDs, imageErr = b.ingestInboundImages(ctx, in, images)
+		}
+	}
+	if in.image && imageErr == nil && len(imageIDs) == 0 {
+		imageErr = errImageUnavailable
 	}
 	if imageErr != nil && in.image {
-		if ctx.Err() == nil {
-			b.logger.Warn("Feishu inbound image unavailable")
+		if ctx.Err() != nil {
+			return
+		}
+		b.logger.Warn("Feishu inbound image unavailable")
+		if queueTurn.compactBatch != nil {
+			// The head supplies the initial user message, but its missing image
+			// must not discard the already detached remainder of this batch.
+			failedImage := in
+			reactions.Go(func() { b.reportMissingBatchImage(ctx, key, scope, failedImage) })
+			in.fileNote = strings.TrimSpace(in.fileNote + "\n" + followUpMissingImage)
+			imageIDs, imageErr = nil, nil
+		} else {
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
 			tracker.SetPhase(busyturn.Send)
@@ -293,8 +312,8 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			if b.reply(noticeCtx, in, richText(notice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
+			return
 		}
-		return
 	}
 
 	b.warnImageReplay(imageErr)
