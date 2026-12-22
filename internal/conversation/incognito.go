@@ -26,8 +26,11 @@ func (s *Session) withSessionPrompt(ctx context.Context) (context.Context, error
 		return ctx, nil
 	}
 	prompt, override, err := store.SessionPrompt(ctx, s.key)
-	if err != nil {
+	if errors.Is(err, ErrPromptSelectionPending) {
 		return ctx, err
+	}
+	if err != nil {
+		return ctx, &sessionError{ErrHistory, "load session prompt", err}
 	}
 	if !override {
 		return ctx, nil
