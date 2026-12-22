@@ -247,11 +247,15 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	enabled := len(input.Tools) > 0
 	used := make(map[string]bool)
 	var geminiSequence int
-	appendUser := func(batch []string) {
-		for _, text := range batch {
-			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
+	appendUser := func(batch []conversation.Message) error {
+		_, parts, err := conversation.TakeModelImages(ctx, batch)
+		if err != nil {
+			return err
 		}
+		input.appendMessages(batch, &ids, parts, imageParts, len(batch))
+		return nil
 	}
+
 	retryUsed := false
 	for ctx.Err() == nil {
 		prompt, err := turnTools.WithSkillCatalog(p.prompt)
@@ -270,7 +274,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return err
 		})
 		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
-		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
+		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
 			return encode(encodeBatch)

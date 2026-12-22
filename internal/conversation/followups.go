@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"flashclaw/internal/tracing"
@@ -38,51 +39,69 @@ func WithUserInputFollowUpSource(ctx context.Context, take func() ([]UserInput, 
 	return context.WithValue(ctx, followUpKey{}, followUpSource{inputs: take})
 }
 
-func (source followUpSource) collect() ([]UserInput, []string, error) {
+func (source followUpSource) collect() ([]UserInput, error) {
 	var inputs []UserInput
 	if source.inputs != nil {
 		batch, err := source.inputs()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		inputs = batch
 	} else if source.take != nil {
 		batch, err := source.take()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, text := range batch {
 			inputs = append(inputs, UserInput{Text: text})
 		}
 	}
 	var accepted []UserInput
-	var model []string
 	for _, input := range inputs {
 		input = input.normalized()
-		if text := input.ModelText(); text != "" {
+		if input.Text != "" || len(input.ImageIDs) != 0 {
 			accepted = append(accepted, input)
-			model = append(model, text)
 		}
 	}
-	return accepted, model, nil
+	return accepted, nil
 }
 
-// TakeFollowUps returns newly available user messages in arrival order.
-// Providers call it only when preparing a request, not while processing its response.
-// An error terminates the reply immediately.
+// TakeFollowUps is the text view used by text-only callers.
 func TakeFollowUps(ctx context.Context) ([]string, error) {
+	messages, err := takeFollowUpMessages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return followUpTexts(messages), nil
+}
+
+func followUpTexts(messages []Message) []string {
+	var texts []string
+	for _, message := range messages {
+		texts = append(texts, message.Content)
+	}
+	return texts
+}
+
+func takeFollowUpMessages(ctx context.Context) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	if source.inputs == nil {
-		if source.take == nil {
-			return nil, nil
-		}
-		return source.take()
+	inputs, err := source.collect()
+	if err != nil {
+		return nil, err
 	}
-	_, model, err := source.collect()
-	return model, err
+	var messages []Message
+	for _, input := range inputs {
+		message := Message{Role: "user", Content: input.ModelText(), ImageIDs: input.ImageIDs}
+		if len(input.ImageIDs) > 0 {
+			message.ScopedImageIDs = scopedImageReferences(ctx)
+			message.LabelImageIDs = !imageReplayOnly(ctx)
+		}
+		messages = append(messages, message)
+	}
+	return messages, nil
 }
 
 type followUpObserverKey struct{}
@@ -104,15 +123,15 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 	if source.take == nil && source.inputs == nil {
 		return ctx
 	}
-	return WithFollowUpSource(ctx, func() ([]string, error) {
+	return WithUserInputFollowUpSource(ctx, func() ([]UserInput, error) {
 		if *id == 0 {
 			return nil, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		inputs, batch, err := source.collect()
-		if err != nil || len(batch) == 0 {
+		inputs, err := source.collect()
+		if err != nil || len(inputs) == 0 {
 			return nil, err
 		}
 		done := observeTurnPersistence(ctx)
@@ -121,7 +140,17 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 		}); ok {
 			err = store.AddUserInputs(ctx, s.key, *id, inputs)
 		} else {
-			err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(batch, "\n\n"))
+			var texts []string
+			for _, input := range inputs {
+				if len(input.ImageIDs) != 0 {
+					err = errors.New("history does not support image inputs")
+					break
+				}
+				texts = append(texts, input.ModelText())
+			}
+			if err == nil {
+				err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(texts, "\n\n"))
+			}
 		}
 		done()
 		if err != nil {
@@ -135,6 +164,6 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 		if report, _ := ctx.Value(followUpObserverKey{}).(func()); report != nil {
 			report()
 		}
-		return batch, nil
+		return inputs, nil
 	})
 }

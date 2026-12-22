@@ -168,10 +168,10 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	}
 	stage = "history_scan"
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
-		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
-			return err
-		}
 		for _, message := range historyMessages(turn) {
+			if err := ValidateImageIDs(message.ImageIDs); err != nil {
+				return err
+			}
 			message.Content = quoteStoredShellCompletionInput(ctx, message.Content)
 			message.ScopedImageIDs = scopedImageReferences(ctx)
 			if imageReplayOnly(ctx) {
@@ -222,23 +222,7 @@ func historyMessages(turn StoredTurn) []Message {
 func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
 	unfinished := activeHistory && turn.Unfinished()
-	offset := 0
-	initial := true
-	appendInput := func(end int) {
-		start := offset
-		if !initial {
-			if offset == end {
-				return
-			}
-			if offset != 0 {
-				start += len("\n\n") // The separator added by AddTurnInputs.
-			}
-		}
-		message := Message{Role: "user", Content: turn.User[start:end]}
-		if initial {
-			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
-			initial = false
-		}
+	appendUser := func(message Message) {
 		if activeHistory {
 			message.Content = historicalTickerInput(message.Content)
 		}
@@ -247,11 +231,38 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 			message.Content = unfinishedHistoryHeading + string(quoted)
 		}
 		messages = append(messages, message)
+	}
+	offset, inputIndex := 0, 0
+	initial := true
+	appendInput := func(rounds, end int) {
+		if turn.Inputs != nil {
+			for inputIndex < len(turn.Inputs) && turn.Inputs[inputIndex].AfterToolRounds == rounds {
+				in := turn.Inputs[inputIndex]
+				appendUser(Message{Role: "user", Content: in.Text, ImageIDs: in.ImageIDs, ImageGroupID: in.ImageGroupID, LabelImageIDs: len(in.ImageIDs) != 0})
+				inputIndex++
+			}
+			return
+		}
+		start := offset
+		if !initial {
+			if offset == end {
+				return
+			}
+			if offset != 0 {
+				start += len("\n\n")
+			} // Separator inserted between stored inputs.
+		}
+		message := Message{Role: "user", Content: turn.User[start:end]}
+		if initial {
+			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
+			initial = false
+		}
+		appendUser(message)
 		offset = end
 	}
 	for i := range turn.ToolRounds {
 		round := &turn.ToolRounds[i]
-		appendInput(round.InputBytes)
+		appendInput(i, round.InputBytes)
 		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
 		if activeHistory {
 			for _, call := range round.Calls {
@@ -261,7 +272,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 			}
 		}
 	}
-	appendInput(len(turn.User))
+	appendInput(len(turn.ToolRounds), len(turn.User))
 	if turn.Assistant != "" {
 		messages = append(messages, Message{Role: "assistant", Content: turn.Assistant})
 	}

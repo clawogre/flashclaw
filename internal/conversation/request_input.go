@@ -55,13 +55,21 @@ func withTickerFirstRequestGate(ctx context.Context, prepare func(context.Contex
 	return context.WithValue(ctx, tickerFirstRequestKey{}, &tickerFirstRequestGate{prepare: prepare})
 }
 
-// PrepareModelRequest appends newly available inputs in priority order before
+// PrepareModelRequest provides a text-only view of appended inputs.
+func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error), recoverTickerRoom ...tickerRequestRecovery) ([]byte, error) {
+	return PrepareModelRequestWithMessages(ctx, maxBytes, func(batch []Message) error {
+		appendUser(followUpTexts(batch))
+		return nil
+	}, encode, encodeBatch, recoverTickerRoom...)
+}
+
+// PrepareModelRequestWithMessages appends newly available inputs in priority order before
 // an inference request. The provider owns the user-role encoding and enforces
 // its request size limit. Event sources receive the remaining encoded budget.
 // Providers supporting deferred timer turns supply a batch encoder that only
 // serializes the request. The optional recovery callback can compact prior
 // history and retry sizing before any timer batch is appended.
-func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error), recoverTickerRoom ...tickerRequestRecovery) ([]byte, error) {
+func PrepareModelRequestWithMessages(ctx context.Context, maxBytes func() int, appendUser func([]Message) error, encode, encodeBatch func() ([]byte, error), recoverTickerRoom ...tickerRequestRecovery) ([]byte, error) {
 	var recoverRoom tickerRequestRecovery
 	if len(recoverTickerRoom) != 0 {
 		recoverRoom = recoverTickerRoom[0]
@@ -80,14 +88,16 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 		}
 		return body, err
 	}
-	followUps, err := TakeFollowUps(ctx)
+	followUps, err := takeFollowUpMessages(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := applyBatchCompact(ctx); err != nil {
 		return nil, err
 	}
-	appendUser(followUps)
+	if err := appendUser(followUps); err != nil {
+		return nil, err
+	}
 	body, err := encode()
 	if err != nil {
 		return nil, err
@@ -128,7 +138,9 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 		if input == "" {
 			continue
 		}
-		appendUser([]string{input})
+		if err := appendUser([]Message{{Role: "user", Content: input}}); err != nil {
+			return nil, err
+		}
 		body, err = encode()
 		if err != nil {
 			return nil, err
@@ -137,7 +149,7 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 	return body, nil
 }
 
-func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error), recoverRoom tickerRequestRecovery) ([]byte, error) {
+func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes func() int, appendUser func([]Message) error, encode, encodeBatch func() ([]byte, error), recoverRoom tickerRequestRecovery) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -176,7 +188,9 @@ func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes
 	if commit == nil {
 		return nil, errors.New("missing timer dispatch callback")
 	}
-	appendUser([]string{input})
+	if err := appendUser([]Message{{Role: "user", Content: input}}); err != nil {
+		return nil, err
+	}
 	body, err = encodeBatch()
 	if err != nil {
 		return nil, err

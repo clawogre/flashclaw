@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -220,6 +221,45 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.remaining)])
 	b.remaining -= int64(n)
 	return n, err
+}
+
+const followUpMissingImage = "【飞书平台提示：本条消息的正文图片未收到。】"
+
+func (b bot) reportMissingBatchImage(ctx context.Context, key conversation.Key, scope feishuScope, in incoming) {
+	if ctx.Err() != nil || b.reply == nil {
+		return
+	}
+	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+	defer cancel()
+	if b.scoped.Authorize(request, feishuIdentity(scope), key) != nil {
+		return
+	}
+	in.replyUUIDSuffix = "\x00follow_up_image_failure"
+	if b.reply(request, in, richText("这条消息的正文图片未收到，文字和本批其他消息照常处理。请重新发送图片。")) != nil {
+		b.logger.Warn("Feishu batch image notice failed")
+	}
+}
+
+// Bind the authorized image store even if this conversation did not contain
+// images when the turn started. This does not enable image tools.
+func (b bot) withFollowUpImages(ctx context.Context, key conversation.Key, scope feishuScope, pending *sync.WaitGroup, opts turnInputOptions) (context.Context, turnInputOptions) {
+	images, _ := b.scopedImages(ctx, key, scope)
+	ctx = conversation.WithImageStore(ctx, images)
+	opts.loadImages = func(ctx context.Context, in incoming) ([]string, error) {
+		if images == nil {
+			return nil, errImageUnavailable
+		}
+		if err := b.scoped.Authorize(ctx, feishuIdentity(scope), key); err != nil {
+			return nil, err
+		}
+		request, cancel := context.WithTimeout(ctx, imageRequestLimit)
+		defer cancel()
+		return b.ingestInboundImages(request, in, images)
+	}
+	opts.reportImageFailure = func(in incoming) {
+		pending.Go(func() { b.reportMissingBatchImage(ctx, key, scope, in) })
+	}
+	return ctx, opts
 }
 
 func (b bot) ingestInboundImages(ctx context.Context, in incoming, images vision.Storage) ([]string, error) {

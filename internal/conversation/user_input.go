@@ -9,6 +9,7 @@ import (
 // UserInput carries the new message and any separate platform reply reference.
 type UserInput struct {
 	Text          string
+	ImageIDs      []string
 	TelegramReply *TelegramReplyReference
 	NativeReplyID string
 	Authored      *AuthoredInput

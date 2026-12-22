@@ -165,11 +165,25 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		wireBoundary = newBoundary
 		return nil
 	}
-	appendFollowUps := func(followUps []string) {
-		for _, text := range followUps {
-			input = append(input, userInput(text))
+	appendFollowUps := func(batch []conversation.Message) error {
+		_, parts, err := conversation.TakeModelImages(ctx, batch)
+		if err != nil {
+			return err
 		}
+		for i, message := range batch {
+			if images := parts[i]; len(images) != 0 {
+				if imageParts == nil {
+					imageParts = make(map[int][]vision.ModelImage)
+				}
+				imageParts[len(input)] = images
+				input = append(input, userInputWithImages(message.Content, images, conversation.ImageReferenceLabel(message)))
+			} else {
+				input = append(input, userInput(message.Content))
+			}
+		}
+		return nil
 	}
+
 	var routing *turnRouting
 	var shellDisabled bool
 	req := map[string]any{"model": m.name, "stream": true, "instructions": m.prompt}
@@ -250,7 +264,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return err
 		})
 		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
-		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
+		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
 			}

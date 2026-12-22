@@ -278,11 +278,30 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	images, imageErr := b.turnImages(ctx, key, scope, in.image || workspace != "")
 	var imageIDs []string
 	if images != nil && in.image {
-		imageIDs, imageErr = b.ingestInboundImages(ctx, in, images)
+		if queueTurn.compactBatch != nil {
+			request, cancel := context.WithTimeout(ctx, imageRequestLimit)
+			imageIDs, imageErr = b.ingestInboundImages(request, in, images)
+			cancel()
+		} else {
+			imageIDs, imageErr = b.ingestInboundImages(ctx, in, images)
+		}
+	}
+	if in.image && imageErr == nil && len(imageIDs) == 0 {
+		imageErr = errImageUnavailable
 	}
 	if imageErr != nil && in.image {
-		if ctx.Err() == nil {
-			b.logger.Warn("Feishu inbound image unavailable")
+		if ctx.Err() != nil {
+			return
+		}
+		b.logger.Warn("Feishu inbound image unavailable")
+		if queueTurn.compactBatch != nil {
+			// The head supplies the initial user message, but its missing image
+			// must not discard the already detached remainder of this batch.
+			failedImage := in
+			reactions.Go(func() { b.reportMissingBatchImage(ctx, key, scope, failedImage) })
+			in.fileNote = strings.TrimSpace(in.fileNote + "\n" + followUpMissingImage)
+			imageIDs, imageErr = nil, nil
+		} else {
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
 			tracker.SetPhase(busyturn.Send)
@@ -293,8 +312,8 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			if b.reply(noticeCtx, in, richText(notice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
+			return
 		}
-		return
 	}
 
 	b.warnImageReplay(imageErr)
@@ -410,7 +429,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return finalSegment.Join(prefix, attachments.filter(text))
 	})
-	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+	modelCtx, inputOptions := b.withFollowUpImages(modelCtx, key, scope, &reactions, turnInputOptions{
 		pendingID: in.pendingID,
 		reportCompact: func(err error) {
 			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
@@ -431,6 +450,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			}
 		},
 	})
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, inputOptions)
 	if bound != nil {
 		modelCtx = bindTickerManager(modelCtx, key, bound)
 	}
@@ -709,7 +729,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { evaluated = id })
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
-	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+	modelCtx, inputOptions := b.withFollowUpImages(modelCtx, key, scope, &reactions, turnInputOptions{
 		reportCompact: func(err error) {
 			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
 				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
@@ -733,6 +753,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			}
 		},
 	})
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, inputOptions)
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)

@@ -95,7 +95,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	defer finish()
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
-	ctx = queueTurn.withTurnInput(ctx, mapping.Scope, turnInputOptions{
+	ctx, inputOptions := b.withFollowUpImages(ctx, key, mapping.Scope, &reactions, turnInputOptions{
 		checkpointOnly: true,
 		inspectFile: func(ctx context.Context, in incoming) incoming {
 			return b.inspectFileCandidate(ctx, in, key, mapping.Scope)
@@ -108,6 +108,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 			}
 		},
 	})
+	ctx = queueTurn.withTurnInput(ctx, mapping.Scope, inputOptions)
 	// Finish the best-effort card after the formal delivery attempt, or on
 	// silent/error completion. A slow card must not consume its send budget.
 	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation, turnID, reportSilentCompletion)

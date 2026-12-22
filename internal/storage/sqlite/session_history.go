@@ -123,7 +123,7 @@ func (h *TextHistory) AddUserInputs(ctx context.Context, key conversation.Key, i
 	}
 	return h.store.write(ctx, func(q *db.Queries) error {
 		for _, input := range inputs {
-			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}, nil)); err != nil {
+			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}, input.ImageIDs)); err != nil {
 				return err
 			}
 		}
@@ -227,6 +227,8 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 	}
 	var body strings.Builder
 	firstInput := true
+	var inputs []conversation.StoredTurnInput
+	var hasFollowUpImages bool
 	for _, step := range row.Steps {
 		switch step.Kind {
 		case "input":
@@ -241,16 +243,17 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 				turn.MemoryReplyTarget = metadata.ReplyTarget
 				turn.ImageIDs, turn.ImageGroupID = step.ImageIDs, metadata.ImageGroup
 			} else if len(step.ImageIDs) != 0 {
-				return conversation.StoredTurn{}, errors.New("unexpected image in subsequent input")
+				hasFollowUpImages = true
 			}
 			if body.Len() != 0 {
 				body.WriteString("\n\n")
 			}
+			text := step.Body
 			if metadata.TelegramReply != nil {
-				body.WriteString((conversation.UserInput{Text: step.Body, TelegramReply: metadata.TelegramReply}).ModelText())
-			} else {
-				body.WriteString(step.Body)
+				text = (conversation.UserInput{Text: text, TelegramReply: metadata.TelegramReply}).ModelText()
 			}
+			body.WriteString(text)
+			inputs = append(inputs, conversation.StoredTurnInput{Text: text, ImageIDs: step.ImageIDs, ImageGroupID: metadata.ImageGroup, AfterToolRounds: len(turn.ToolRounds)})
 		case "tool_round":
 			round := conversation.StoredToolRound{Text: step.Body, InputBytes: body.Len()}
 			for _, call := range step.Calls {
@@ -262,6 +265,9 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 			}
 			turn.ToolRounds = append(turn.ToolRounds, round)
 		}
+	}
+	if hasFollowUpImages {
+		turn.Inputs = inputs
 	}
 	turn.User = body.String()
 	return turn, nil
