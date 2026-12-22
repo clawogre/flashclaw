@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,7 +84,7 @@ func TestFeishuIncognitoSelectionWaitSurvivesShutdown(t *testing.T) {
 		scope := scopeFor(b.cfg, in)
 		bound, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, b.model, b.authorizeIdentity, false)
 		require.NoError(t, err)
-		require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key))
+		require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key, 0))
 		require.NoError(t, bound.Close())
 
 		intake, stop := context.WithCancel(ctx)
@@ -105,4 +106,44 @@ func TestFeishuIncognitoSelectionWaitSurvivesShutdown(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, candidates, "a queued input must not create a model restart marker")
 	})
+}
+
+func TestFeishuIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	channels := testChannels(t)
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop()}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	q := newInbox(ctx, b.cfg, func(_ context.Context, in incoming) {
+		if in.id == "om_old_work" {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	})
+	defer q.close()
+	defer close(release)
+	q.journal = func(scope feishuScope) sqlite.PendingInbox {
+		return channels.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
+	}
+	for _, item := range []struct{ id, text string }{{"om_old_work", "old worker"}, {"om_switch", "/new 无痕"}, {"om_a", "A"}} {
+		evt := questionTextEvent(t, false, "oc_private", item.id, "", item.text)
+		require.NoError(t, b.receiver(q)(ctx, evt))
+		if item.id == "om_old_work" {
+			receive(t, started)
+		}
+	}
+	scope := scopeFor(b.cfg, incoming{chat: "oc_private"})
+	rows, err := q.journal(scope).Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	first, ok := restorePendingInput(b.cfg, scope, rows[0])
+	require.True(t, ok)
+	require.True(t, first.incognito)
+	second, ok := restorePendingInput(b.cfg, scope, rows[1])
+	require.True(t, ok)
+	require.Equal(t, "A", second.text)
 }

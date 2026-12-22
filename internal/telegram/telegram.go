@@ -952,9 +952,9 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				tickers.display.noteMessage(item.messageID)
 			}
 			if item.command != "" {
-				var selector *sqlite.TextHistory
+				var selector incognitoReset
 				if item.incognito {
-					selector = scopedHistory
+					selector = incognitoReset{history: scopedHistory, receipt: item.pendingID}
 				}
 				if serveContextCommand(ctx, b, k, session, item.command, logger, selector) {
 					closed := active

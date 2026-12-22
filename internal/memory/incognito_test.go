@@ -40,7 +40,14 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	identity := sqlite.Identity{Channel: "telegram", Connector: "fixture", Principal: "owner", ChatKind: "group", Chat: "fixture", Thread: "topic:1"}
 	var req []conversation.Message
 	var prompt string
+	var requests int
 	model := incognitoFixtureModel(func(ctx context.Context, msg []conversation.Message) (string, error) {
+		_, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		requests++
 		req = append([]conversation.Message(nil), msg...)
 		prompt = conversation.SystemPrompt(ctx, "normal provider prompt")
 		return "answer fixture", nil
@@ -60,7 +67,32 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	require.NoError(t, err)
 	normalBefore, err := store.ActiveEpoch(ctx, scope)
 	require.NoError(t, err)
-	require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key))
+	j := channels.PendingInbox(identity, allowTestScope)
+	_, err = j.Save(ctx, "old", []byte("previously queued text"))
+	require.NoError(t, err)
+	reset, err := j.SaveIncognitoReset(ctx, "reset", []byte("/new 无痕"))
+	require.NoError(t, err)
+	input, err := j.Save(ctx, "A", []byte("incognito raw input"))
+	require.NoError(t, err)
+	dup, err := j.SaveIncognitoReset(ctx, "reset", []byte("/new 无痕"))
+	require.NoError(t, err)
+	require.Zero(t, dup, "redelivery must not clear A")
+	// The old worker has not executed the reset. Reopen before any command runs.
+	require.NoError(t, store.Close())
+	store, err = sqlite.Open(ctx, dbPath)
+	require.NoError(t, err)
+	channels, bound, scope = open()
+	j = channels.PendingInbox(identity, allowTestScope)
+	rows, err := j.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.True(t, rows[0].IncognitoReset)
+	require.Equal(t, reset, rows[0].ID)
+	require.Equal(t, input, rows[1].ID)
+	_, err = bound.Session.Reply(withMemory, string(rows[1].Payload))
+	require.ErrorIs(t, err, conversation.ErrPromptSelectionPending)
+	require.Equal(t, 1, requests, "no request for A before reset or confirmation")
+	require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key, reset))
 	menu, err := bound.History.IncognitoMenu(ctx, bound.Key)
 	require.NoError(t, err)
 	require.Equal(t, []sqlite.PromptChoice{{Name: "DEFAULT.md"}, {Name: "SELECTED.md"}}, menu.Choices)
@@ -75,6 +107,10 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 		t.Fatalf("toggle released the wait: %v", err)
 	default:
 	}
+	require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key, reset))
+	replayed, err := bound.History.IncognitoMenu(ctx, bound.Key)
+	require.NoError(t, err)
+	require.Equal(t, toggle, replayed, "replaying the reset must retain the live menu and choices")
 	_, err = channels.ChangeIncognito(ctx, identity, allowTestScope, menu.Token, menu.Revision, -1)
 	require.ErrorIs(t, err, sqlite.ErrStalePromptSelection)
 	confirmed, err := channels.ChangeIncognito(ctx, identity, allowTestScope, toggle.Token, toggle.Revision, -1)
@@ -86,8 +122,17 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("confirmed selection did not release the worker")
 	}
-	_, err = bound.Session.Reply(withMemory, "incognito raw input")
+	rows, err = j.Load(ctx)
 	require.NoError(t, err)
+	require.Len(t, rows, 1, "confirmation retires only the reset command")
+	inputCtx, receipts := conversation.WithPendingInputReceipts(withMemory, j.Acknowledge)
+	receipts.Include(rows[0].ID)
+	_, err = bound.Session.Reply(inputCtx, string(rows[0].Payload))
+	require.NoError(t, err)
+	require.Equal(t, 2, requests)
+	rows, err = j.Load(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows, "A must not be replayed after transport receipt")
 	assert.Equal(t, "selected prompt snapshot\n\nbuilt-in telegram", prompt)
 	assert.NotContains(t, req[0].Content, "workspace memory fixture")
 	assert.NotContains(t, req[0].Content, "normal before")

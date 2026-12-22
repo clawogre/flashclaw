@@ -108,6 +108,24 @@ func (s *Store) reset(ctx context.Context, scope Scope, now time.Time, incognito
 	stage := "begin_transaction"
 	err := s.write(ctx, func(q *db.Queries) error {
 		var err error
+		if incognito != nil && incognito.RequestID != 0 {
+			stage = "check_incognito_receipt"
+			_, err := q.PendingIncognitoReset(ctx, db.PendingIncognitoResetParams{ConversationID: scope.id, ID: incognito.RequestID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConflict // A newer reset invalidated this request.
+			}
+			if err != nil {
+				return err
+			}
+			previous, err := q.GetIncognito(ctx, scope.id)
+			if err == nil && previous.RequestID == incognito.RequestID {
+				stage = "incognito_already_reset"
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		stage = "finish_running_turn"
 		if finishedTurn, err = finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
@@ -165,6 +183,9 @@ func (s *Store) reset(ctx context.Context, scope Scope, now time.Time, incognito
 		stage = "commit"
 		return nil
 	})
+	if err == nil && stage == "incognito_already_reset" {
+		return nil
+	}
 	fields := []zap.Field{zap.Int64("conversation_id", scope.id)}
 	if err != nil {
 		outcome := "failed"

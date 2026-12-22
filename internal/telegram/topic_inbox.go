@@ -37,8 +37,9 @@ type topicInbox struct {
 	controls chan incoming
 
 	// The worker holds the first item that needs separate handling here.
-	pending incoming
-	debug   topicDebug
+	pending          incoming
+	debug            topicDebug
+	resetStoreFailed bool
 }
 
 func newTopicInbox() *topicInbox {
@@ -60,10 +61,23 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return inboxStopped
 	}
-	if item.command == commandNew {
-		if q.journal != nil && q.journal.Clear(q.lifetime) != nil {
-			return inboxStoreFailed
+	if item.command == commandNew && !item.recovered {
+		if q.journal != nil {
+			if item.incognito {
+				id, err := q.journal.SaveIncognitoReset(q.lifetime, strconv.Itoa(item.messageID), []byte(item.pendingNative))
+				if err != nil {
+					q.resetStoreFailed = true
+					return inboxStoreFailed
+				}
+				if id == 0 {
+					return inboxDuplicate
+				}
+				item.pendingID, item.pendingNative = id, ""
+			} else if q.journal.Clear(q.lifetime) != nil {
+				return inboxStoreFailed
+			}
 		}
+		q.resetStoreFailed = false
 		// Cut the generation at admission, even if the old inbox was full.
 		q.generation++
 		q.resetDownloads()
@@ -75,6 +89,9 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		q.items = q.items[:0]
 		q.albums = nil
 		q.recentAlbums = nil
+	}
+	if q.resetStoreFailed && !item.command.OutOfBand() {
+		return inboxStoreFailed
 	}
 	item.generation = q.generation
 	if item.command.OutOfBand() {

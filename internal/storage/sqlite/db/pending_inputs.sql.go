@@ -18,6 +18,20 @@ func (q *Queries) ClearPendingInputs(ctx context.Context, conversationID int64) 
 	return err
 }
 
+const clearPendingInputsBefore = `-- name: ClearPendingInputsBefore :exec
+UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND id<?2 AND payload IS NOT NULL
+`
+
+type ClearPendingInputsBeforeParams struct {
+	ConversationID int64
+	BeforeID       int64
+}
+
+func (q *Queries) ClearPendingInputsBefore(ctx context.Context, arg ClearPendingInputsBeforeParams) error {
+	_, err := q.db.ExecContext(ctx, clearPendingInputsBefore, arg.ConversationID, arg.BeforeID)
+	return err
+}
+
 const dispatchPendingInput = `-- name: DispatchPendingInput :execrows
 UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND id=? AND payload IS NOT NULL
 `
@@ -91,7 +105,7 @@ func (q *Queries) ListPendingInputScopes(ctx context.Context, arg ListPendingInp
 }
 
 const listPendingInputs = `-- name: ListPendingInputs :many
-SELECT id, native_key, payload FROM pending_inputs
+SELECT id, native_key, payload, incognito_reset FROM pending_inputs
 WHERE conversation_id=? AND payload IS NOT NULL AND id>?2 ORDER BY id LIMIT 128
 `
 
@@ -101,9 +115,10 @@ type ListPendingInputsParams struct {
 }
 
 type ListPendingInputsRow struct {
-	ID        int64
-	NativeKey string
-	Payload   []byte
+	ID             int64
+	NativeKey      string
+	Payload        []byte
+	IncognitoReset int64
 }
 
 func (q *Queries) ListPendingInputs(ctx context.Context, arg ListPendingInputsParams) ([]ListPendingInputsRow, error) {
@@ -115,7 +130,12 @@ func (q *Queries) ListPendingInputs(ctx context.Context, arg ListPendingInputsPa
 	var items []ListPendingInputsRow
 	for rows.Next() {
 		var i ListPendingInputsRow
-		if err := rows.Scan(&i.ID, &i.NativeKey, &i.Payload); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.NativeKey,
+			&i.Payload,
+			&i.IncognitoReset,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -127,6 +147,22 @@ func (q *Queries) ListPendingInputs(ctx context.Context, arg ListPendingInputsPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const pendingIncognitoReset = `-- name: PendingIncognitoReset :one
+SELECT id FROM pending_inputs WHERE conversation_id=? AND id=? AND incognito_reset=1 AND payload IS NOT NULL
+`
+
+type PendingIncognitoResetParams struct {
+	ConversationID int64
+	ID             int64
+}
+
+func (q *Queries) PendingIncognitoReset(ctx context.Context, arg PendingIncognitoResetParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, pendingIncognitoReset, arg.ConversationID, arg.ID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const pruneDispatchedInputs = `-- name: PruneDispatchedInputs :exec
@@ -141,7 +177,7 @@ func (q *Queries) PruneDispatchedInputs(ctx context.Context, conversationID int6
 }
 
 const savePendingInput = `-- name: SavePendingInput :one
-INSERT INTO pending_inputs(conversation_id,native_key,payload) VALUES(?,?,?)
+INSERT INTO pending_inputs(conversation_id,native_key,payload,incognito_reset) VALUES(?,?,?,?)
 ON CONFLICT(conversation_id,native_key) DO NOTHING
 RETURNING id
 `
@@ -150,10 +186,16 @@ type SavePendingInputParams struct {
 	ConversationID int64
 	NativeKey      string
 	Payload        []byte
+	IncognitoReset int64
 }
 
 func (q *Queries) SavePendingInput(ctx context.Context, arg SavePendingInputParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, savePendingInput, arg.ConversationID, arg.NativeKey, arg.Payload)
+	row := q.db.QueryRowContext(ctx, savePendingInput,
+		arg.ConversationID,
+		arg.NativeKey,
+		arg.Payload,
+		arg.IncognitoReset,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err

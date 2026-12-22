@@ -26,7 +26,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	case chatcommands.New:
 		reset := session.Reset
 		if in.incognito {
-			reset = func(ctx context.Context) error { return b.scoped.History.ResetIncognito(ctx, key) }
+			reset = func(ctx context.Context) error { return b.scoped.History.ResetIncognito(ctx, key, in.pendingID) }
 		}
 		if b.scopedShells != nil {
 			err = b.scopedShells.ResetTopic(ctx, key, reset)

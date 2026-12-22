@@ -109,8 +109,13 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 	}
 }
 
+type incognitoReset struct {
+	history *sqlite.TextHistory
+	receipt int64
+}
+
 // serveContextCommand reports whether the current conversation was reset.
-func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger, incognito ...*sqlite.TextHistory) bool {
+func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger, incognito ...incognitoReset) bool {
 	turnID := generatedid.New(generatedid.Turn)
 	queue := debugInbox(ctx)
 	var messageID int
@@ -131,8 +136,10 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 	case commandNew:
 		queue.debugPhase(debugStore)
 		reset := session.Reset
-		if len(incognito) != 0 && incognito[0] != nil {
-			reset = func(ctx context.Context) error { return incognito[0].ResetIncognito(ctx, k) }
+		if len(incognito) != 0 && incognito[0].history != nil {
+			reset = func(ctx context.Context) error {
+				return incognito[0].history.ResetIncognito(ctx, k, incognito[0].receipt)
+			}
 		}
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			err = shells.ResetTopic(ctx, k, reset)
@@ -143,8 +150,8 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 			queue.clearDebugTool()
 		}
 		notice = "本会话已重置。"
-		if err == nil && len(incognito) != 0 && incognito[0] != nil {
-			menu, menuErr := incognito[0].IncognitoMenu(ctx, k)
+		if err == nil && len(incognito) != 0 && incognito[0].history != nil {
+			menu, menuErr := incognito[0].history.IncognitoMenu(ctx, k)
 			if menuErr == nil {
 				menuErr = sendIncognitoMenu(ctx, b, k, menu)
 			}

@@ -1,15 +1,19 @@
 package telegram
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestTelegramIncognitoCommandAndKeyboard(t *testing.T) {
@@ -34,4 +38,44 @@ func TestTelegramIncognitoCommandAndKeyboard(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, menu.Token, token)
 	assert.Equal(t, promptmenu.Confirm, action)
+}
+
+func TestTelegramIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
+	ctx := t.Context()
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: 42}
+	id := topicIdentity(contextTestBotID, 42, key)
+	journal := channels.PendingInbox(id, authorizeTopics(contextTestBotID, 42, map[int64]bool{42: true}))
+	q := newTopicInbox() // No worker: model work can still be occupying the old lane.
+	q.lifetime, q.journal = ctx, &journal
+	for i, text := range []string{"/new 无痕", "A"} {
+		m := &models.Message{ID: i + 10, From: &models.User{ID: 42}, Chat: models.Chat{ID: 42, Type: models.ChatTypePrivate}, Text: text}
+		command, args, ignored := telegramCommandArgs(m, nil)
+		require.False(t, ignored)
+		_, in, ok := route(m, key.ChatID, 42, contextTestBotID, command, nil)
+		require.True(t, ok)
+		in.incognito = promptmenu.Requested(command, args)
+		require.True(t, journaledInput(in))
+		payload, err := json.Marshal(m)
+		require.NoError(t, err)
+		in.pendingNative = string(payload)
+		require.Equal(t, inboxAccepted, q.admit(in, time.Now()))
+	}
+	rows, err := journal.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	restored := newTopicInbox()
+	restored.lifetime, restored.journal = ctx, &journal
+	for _, row := range rows {
+		in, ok := restorePendingInput(row, key, 42, contextTestBotID, nil, nil)
+		require.True(t, ok)
+		require.Equal(t, inboxAccepted, restored.admit(in, time.Now()))
+	}
+	first, second := restored.next(), restored.next()
+	require.True(t, first.incognito)
+	require.Equal(t, rows[0].ID, first.pendingID)
+	require.Equal(t, "A", second.text)
+	stillPending, err := journal.Load(ctx)
+	require.NoError(t, err)
+	require.Equal(t, rows, stillPending, "replaying a reset does not clear its own journal or A")
 }

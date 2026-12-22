@@ -1,10 +1,10 @@
 -- name: SavePendingInput :one
-INSERT INTO pending_inputs(conversation_id,native_key,payload) VALUES(?,?,?)
+INSERT INTO pending_inputs(conversation_id,native_key,payload,incognito_reset) VALUES(?,?,?,?)
 ON CONFLICT(conversation_id,native_key) DO NOTHING
 RETURNING id;
 
 -- name: ListPendingInputs :many
-SELECT id, native_key, payload FROM pending_inputs
+SELECT id, native_key, payload, incognito_reset FROM pending_inputs
 WHERE conversation_id=? AND payload IS NOT NULL AND id>sqlc.arg(after_id) ORDER BY id LIMIT 128;
 
 -- name: DispatchPendingInput :execrows
@@ -17,6 +17,12 @@ DELETE FROM pending_inputs WHERE pending_inputs.conversation_id=sqlc.arg(convers
 
 -- name: ClearPendingInputs :exec
 UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND payload IS NOT NULL;
+
+-- name: ClearPendingInputsBefore :exec
+UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND id<sqlc.arg(before_id) AND payload IS NOT NULL;
+
+-- name: PendingIncognitoReset :one
+SELECT id FROM pending_inputs WHERE conversation_id=? AND id=? AND incognito_reset=1 AND payload IS NOT NULL;
 
 -- name: ListPendingInputScopes :many
 SELECT c.id, h.chat_kind, h.external_chat_key, c.external_thread_key

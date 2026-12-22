@@ -20,15 +20,16 @@ func (q *Queries) ClearIncognito(ctx context.Context, conversationID int64) erro
 }
 
 const getIncognito = `-- name: GetIncognito :one
-SELECT token, revision, choices, prompt FROM incognito_sessions
+SELECT token, revision, choices, prompt, request_id FROM incognito_sessions
 WHERE conversation_id = ?1
 `
 
 type GetIncognitoRow struct {
-	Token    string
-	Revision int64
-	Choices  string
-	Prompt   sql.NullString
+	Token     string
+	Revision  int64
+	Choices   string
+	Prompt    sql.NullString
+	RequestID int64
 }
 
 func (q *Queries) GetIncognito(ctx context.Context, conversationID int64) (GetIncognitoRow, error) {
@@ -39,12 +40,18 @@ func (q *Queries) GetIncognito(ctx context.Context, conversationID int64) (GetIn
 		&i.Revision,
 		&i.Choices,
 		&i.Prompt,
+		&i.RequestID,
 	)
 	return i, err
 }
 
 const incognitoPrompt = `-- name: IncognitoPrompt :one
-SELECT prompt FROM incognito_sessions WHERE conversation_id = ?1
+SELECT i.prompt FROM conversations c
+LEFT JOIN incognito_sessions i ON i.conversation_id=c.id AND NOT EXISTS (
+    SELECT 1 FROM pending_inputs p WHERE p.conversation_id=c.id AND p.incognito_reset=1
+      AND p.payload IS NOT NULL AND p.id<>i.request_id)
+WHERE c.id=?1 AND (i.conversation_id IS NOT NULL OR EXISTS (
+    SELECT 1 FROM pending_inputs p WHERE p.conversation_id=c.id AND p.incognito_reset=1 AND p.payload IS NOT NULL))
 `
 
 func (q *Queries) IncognitoPrompt(ctx context.Context, conversationID int64) (sql.NullString, error) {
@@ -55,25 +62,33 @@ func (q *Queries) IncognitoPrompt(ctx context.Context, conversationID int64) (sq
 }
 
 const startIncognito = `-- name: StartIncognito :exec
-INSERT INTO incognito_sessions (conversation_id, token, choices)
-VALUES (?1, ?2, ?3)
+INSERT INTO incognito_sessions (conversation_id, token, choices, request_id)
+VALUES (?1, ?2, ?3, ?4)
 `
 
 type StartIncognitoParams struct {
 	ConversationID int64
 	Token          string
 	Choices        string
+	RequestID      int64
 }
 
 func (q *Queries) StartIncognito(ctx context.Context, arg StartIncognitoParams) error {
-	_, err := q.db.ExecContext(ctx, startIncognito, arg.ConversationID, arg.Token, arg.Choices)
+	_, err := q.db.ExecContext(ctx, startIncognito,
+		arg.ConversationID,
+		arg.Token,
+		arg.Choices,
+		arg.RequestID,
+	)
 	return err
 }
 
 const updateIncognito = `-- name: UpdateIncognito :execrows
 UPDATE incognito_sessions SET revision = revision + 1, choices = ?1, prompt = ?2
-WHERE conversation_id = ?3 AND token = ?4
-  AND revision = ?5 AND prompt IS NULL
+WHERE incognito_sessions.conversation_id = ?3 AND token = ?4
+  AND revision = ?5 AND prompt IS NULL AND (request_id=0 OR EXISTS (
+    SELECT 1 FROM pending_inputs p WHERE p.conversation_id=incognito_sessions.conversation_id
+      AND p.id=incognito_sessions.request_id AND p.incognito_reset=1 AND p.payload IS NOT NULL))
 `
 
 type UpdateIncognitoParams struct {
