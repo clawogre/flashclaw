@@ -24,10 +24,14 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	var err error
 	switch in.command {
 	case chatcommands.New:
+		reset := session.Reset
+		if in.incognito {
+			reset = func(ctx context.Context) error { return b.scoped.History.ResetIncognito(ctx, key) }
+		}
 		if b.scopedShells != nil {
-			err = b.scopedShells.ResetTopic(ctx, key, session.Reset)
+			err = b.scopedShells.ResetTopic(ctx, key, reset)
 		} else {
-			err = session.Reset(ctx)
+			err = reset(ctx)
 		}
 		if err == nil {
 			debugTracker(ctx).ClearTool()
@@ -36,6 +40,12 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 				b.questions.close(ctx, scopeFor(b.cfg, in))
 			}
 			notice = "本会话已重置。"
+			if in.incognito {
+				if b.sendIncognitoMenu(ctx, in, key) == nil {
+					return nil
+				}
+				notice = "无痕会话已创建，但选择卡发送失败。请重发 /new 无痕。"
+			}
 		}
 	case chatcommands.Compact:
 		var result conversation.CompactionResult

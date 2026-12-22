@@ -522,7 +522,7 @@ func (q *Queries) RecordToolResult(ctx context.Context, arg RecordToolResultPara
 
 const startTurn = `-- name: StartTurn :one
 INSERT INTO turns (conversation_id,state,memory_excluded,started_at,generation)
-SELECT c.id,'running',?1,?2,c.generation
+SELECT c.id,'running',CAST(max(CAST(?1 AS INTEGER), EXISTS (SELECT 1 FROM incognito_sessions v WHERE v.conversation_id=c.id)) AS INTEGER),?2,c.generation
 FROM conversations c WHERE c.id=?3 RETURNING id
 `
 

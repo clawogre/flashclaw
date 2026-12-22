@@ -1,6 +1,6 @@
 -- name: StartTurn :one
 INSERT INTO turns (conversation_id,state,memory_excluded,started_at,generation)
-SELECT c.id,'running',sqlc.arg(memory_excluded),sqlc.arg(started_at),c.generation
+SELECT c.id,'running',CAST(max(CAST(sqlc.arg(memory_excluded) AS INTEGER), EXISTS (SELECT 1 FROM incognito_sessions v WHERE v.conversation_id=c.id)) AS INTEGER),sqlc.arg(started_at),c.generation
 FROM conversations c WHERE c.id=sqlc.arg(conversation_id) RETURNING id;
 
 -- name: AppendInput :exec

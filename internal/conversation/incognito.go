@@ -1,0 +1,36 @@
+package conversation
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrPromptSelectionPending = errors.New("incognito prompt selection is pending")
+
+type sessionPromptKey struct{}
+
+// SystemPrompt preserves provider defaults unless the current session selected
+// its own prompt. An empty value is still an explicit override.
+func SystemPrompt(ctx context.Context, fallback string) string {
+	if prompt, ok := ctx.Value(sessionPromptKey{}).(string); ok {
+		return prompt
+	}
+	return fallback
+}
+
+func (s *Session) withSessionPrompt(ctx context.Context) (context.Context, error) {
+	store, ok := s.store.(interface {
+		SessionPrompt(context.Context, Key) (string, bool, error)
+	})
+	if !ok {
+		return ctx, nil
+	}
+	prompt, override, err := store.SessionPrompt(ctx, s.key)
+	if err != nil {
+		return ctx, err
+	}
+	if !override {
+		return ctx, nil
+	}
+	return context.WithValue(WithWorkspaceMemory(ctx, nil), sessionPromptKey{}, prompt), nil
+}

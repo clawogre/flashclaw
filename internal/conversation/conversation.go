@@ -197,6 +197,10 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		err = WorkInterruption(ctx, err)
 		turn.End(err)
 	}()
+	ctx, err = s.withSessionPrompt(ctx)
+	if err != nil {
+		return "", err
+	}
 	if prepare == nil && text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}

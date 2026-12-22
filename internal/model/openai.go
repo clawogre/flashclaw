@@ -258,7 +258,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 
 	retryUsed := false
 	for ctx.Err() == nil {
-		prompt, err := turnTools.WithSkillCatalog(p.prompt)
+		prompt, err := turnTools.WithSkillCatalog(conversation.SystemPrompt(ctx, p.prompt))
 		if err != nil {
 			return "", err
 		}

@@ -172,6 +172,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return
 	}
 	defer release()
+	if in.command == "" || in.command == chatcommands.Compact {
+		if outcome = b.scoped.History.AwaitPromptSelection(ctx, key); outcome != nil {
+			return
+		}
+	}
 	if in.command != "" {
 		outcome = b.serveCommand(ctx, in, key, session)
 		return
@@ -998,7 +1003,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
-	handler.OnP2CardActionTrigger(b.menus.callback(q, b.questions))
+	handler.OnP2CardActionTrigger(b.cardCallback(q))
 	registerIgnoredNotifications(handler, logger)
 	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
 		larkws.WithLogger(callbackSDKLogger{logger: logger}), larkws.WithEventHandler(handler),

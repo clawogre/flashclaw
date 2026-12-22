@@ -95,6 +95,10 @@ func (s *Store) Compact(ctx context.Context, scope Scope, epochID, stable, cover
 
 // Reset archives the active context and invalidates work from the previous generation.
 func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
+	return s.reset(ctx, scope, now, nil)
+}
+
+func (s *Store) reset(ctx context.Context, scope Scope, now time.Time, incognito *db.StartIncognitoParams) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
@@ -125,6 +129,15 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 		clearedSession = previousSession.Valid
 		if generation, err = q.ResetConversation(ctx, scope.id); err != nil {
 			return err
+		}
+		stage = "reset_incognito"
+		if err := q.ClearIncognito(ctx, scope.id); err != nil {
+			return err
+		}
+		if incognito != nil {
+			if err := q.StartIncognito(ctx, *incognito); err != nil {
+				return err
+			}
 		}
 		stage = "delete_tickers"
 		if tickers, err = q.DeleteConversationTickers(ctx, scope.id); err != nil {
