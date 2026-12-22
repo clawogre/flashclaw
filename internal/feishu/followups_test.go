@@ -446,6 +446,42 @@ func TestFeishuImageFollowUpBatch(t *testing.T) {
 	}
 }
 
+func TestFeishuImageFollowUpCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	l := &lane{waiting: []laneWork{
+		{message: incoming{id: "om_image", image: true, privateAuthorized: true}},
+		{message: incoming{id: "om_text", text: "old input", privateAuthorized: true}},
+	}}
+	q := &inbox{pending: 2}
+	turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope}
+	loading := make(chan struct{})
+	var notices int
+	checkpoint := turn.withTurnInput(ctx, scope, turnInputOptions{
+		loadImages: func(ctx context.Context, _ incoming) ([]string, error) {
+			close(loading)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		reportImageFailure: func(incoming) { notices++ },
+	})
+	result := make(chan error, 1)
+	go func() {
+		batch, err := conversation.TakeFollowUps(checkpoint)
+		assert.Empty(t, batch)
+		result <- err
+	}()
+	receive(t, loading)
+	require.True(t, q.mu.TryLock(), "image download must not hold the admission lock")
+	empty := len(l.waiting) == 0
+	q.mu.Unlock()
+	assert.True(t, empty, "the old batch must already be detached")
+	cancel()
+	require.ErrorIs(t, receive(t, result), context.Canceled)
+	assert.Zero(t, notices, "reset should not generate a missing-image notice for the old turn")
+}
+
 func followUpFixtureProvider(t *testing.T, backend string, transport http.RoundTripper) conversation.Model {
 	t.Helper()
 	if backend == "openai" {
