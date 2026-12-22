@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -89,16 +90,32 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
 	tracker.ObserveRow(id)
 	tracker.SetPhase(busyturn.Store)
-	reportSilentCompletion, finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0])
+	progress := new(progressHistory)
+	ctx, reportSilentCompletion, finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0], progress)
 	defer finish()
+	var reactions sync.WaitGroup
+	defer reactions.Wait()
+	ctx = queueTurn.withTurnInput(ctx, mapping.Scope, turnInputOptions{
+		checkpointOnly: true,
+		inspectFile: func(ctx context.Context, in incoming) incoming {
+			return b.inspectFileCandidate(ctx, in, key, mapping.Scope)
+		},
+		report:            b.followUpReporter(ctx, progress, &reactions),
+		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
+		reportCompact: func(err error) {
+			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
+			}
+		},
+	})
 	// Finish the best-effort card after the formal delivery attempt, or on
 	// silent/error completion. A slow card must not consume its send budget.
 	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation, turnID, reportSilentCompletion)
 }
 
-func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) (reportSilentCompletion func(string), finishProgress func()) {
+func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion, progress *progressHistory) (context.Context, func(string), func()) {
 	if b.cards == nil || b.cards.create == nil || turnprogress.ShellCompletionLine(event) == "" {
-		return func(string) {}, func() {}
+		return ctx, func(string) {}, func() {}
 	}
 	cards := *b.cards
 	cards.beforeCreate = func(request context.Context) error {
@@ -106,10 +123,9 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 	}
 	cards.beforeUpdate = cards.beforeCreate
 	b.cards = &cards
-	progress := new(progressHistory)
 	progress.appendShellCompletion(time.Now(), event)
-	_, reportSilentCompletion, finish := b.startProgressHistoryFor(ctx, mapping.Scope.ChatID, progressSource{shellJobID: event.ID}, progress, false)
-	return reportSilentCompletion, func() {
+	observed, reportSilentCompletion, finish := b.startProgressHistoryFor(ctx, mapping.Scope.ChatID, progressSource{shellJobID: event.ID}, progress, false)
+	return observed, reportSilentCompletion, func() {
 		receipt := finish(nil)
 		if turn.recovery != nil && receipt.MessageID != "" {
 			turn.recovery.progress = receipt

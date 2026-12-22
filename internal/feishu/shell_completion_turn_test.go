@@ -89,7 +89,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			)
 			silent := tc.silentReason != ""
 			terminal := turnprogress.SilentCompletionLine(tc.silentReason)
-			var calls, posts, cards, edits, silentDisplays, notices atomic.Int32
+			var calls, posts, cards, terminalEdits, silentDisplays, notices atomic.Int32
 			checkTerminal := func(markdown string) {
 				if assert.True(t, strings.HasSuffix(markdown, terminal), "missing terminal reason") {
 					silentDisplays.Add(1)
@@ -112,8 +112,6 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
 					if req.Method == http.MethodPatch {
-						edits.Add(1)
-						assert.True(t, silent && !tc.overflow)
 						assert.Equal(t, "/open-apis/im/v1/messages/"+exitCardID, req.URL.Path)
 						var patch map[string]string
 						if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
@@ -122,7 +120,13 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						markdown, ok := checkProgressCardBody(t, patch["content"])
 						assert.True(t, ok)
 						assert.Contains(t, markdown, exitLine)
-						checkTerminal(markdown)
+						// Tool activity can refresh the original card before the
+						// terminal reason arrives. Count terminal edits separately.
+						if silent && strings.Contains(markdown, terminal) {
+							assert.False(t, tc.overflow)
+							terminalEdits.Add(1)
+							checkTerminal(markdown)
+						}
 						return tickerFixtureResponse(`{"code":0}`), nil
 					}
 					assert.Equal(t, http.MethodPost, req.Method)
@@ -139,10 +143,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						assert.True(t, ok)
 						if card == 1 {
 							assert.Contains(t, markdown, exitLine)
-							if silent && !tc.visibleCard && !strings.HasSuffix(markdown, exitLine) {
+							if silent && strings.Contains(markdown, terminal) {
+								assert.False(t, tc.visibleCard)
 								checkTerminal(markdown)
-							} else {
-								assert.True(t, strings.HasSuffix(markdown, exitLine))
 							}
 						} else {
 							assert.True(t, tc.overflow)
@@ -342,9 +345,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 				assert.EqualValues(t, 1, silentDisplays.Load())
 			}
 			if !silent || tc.overflow {
-				assert.Zero(t, edits.Load())
+				assert.Zero(t, terminalEdits.Load())
 			} else if tc.visibleCard {
-				assert.EqualValues(t, 1, edits.Load())
+				assert.EqualValues(t, 1, terminalEdits.Load())
 			}
 			cardCount := cards.Load()
 			turns := handoffFixtureTurns(t, store, mapping)
@@ -506,6 +509,76 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	require.Len(t, cards, 2)
 	assert.Equal(t, 1, strings.Count(cards[0], "🏁 任务结束：「abcdefghij…0123456789」"))
 	assert.Equal(t, 1, strings.Count(cards[1], "🏁 任务结束：「abcdefghij…9876543210」"))
+}
+
+func TestFeishuShellCompletionConsumesFollowUpsAndUpdatesCard(t *testing.T) {
+	ctx := t.Context()
+	store, channels := storetest.Open(t, t.TempDir())
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	mapping := seedShellRecoveryMapping(t, store, in.chat, in.group)
+	seedPendingFeishuShell(t, store, mapping, "completed")
+	created, edited, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	markCreated := sync.OnceFunc(func() { close(created) })
+	markEdited := sync.OnceFunc(func() { close(edited) })
+	consumed := make(chan []string, 1)
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+		cards: &progressCards{
+			create: func(_ context.Context, _, _ string, segment int, _ string) (string, error) {
+				if segment == 0 {
+					markCreated()
+				}
+				return "om_shell_card", nil
+			},
+			update: func(_ context.Context, id, content string) error {
+				assert.Equal(t, "om_shell_card", id)
+				if strings.Contains(content, "shell progress fixture") {
+					markEdited()
+				}
+				return nil
+			},
+		},
+		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+			if !assert.True(t, strings.HasPrefix(messages[len(messages)-1].Content, liveShellHeading)) {
+				return "unexpected standalone turn", nil
+			}
+			close(entered)
+			select {
+			case <-created:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			conversation.ReportReasoningSummary(ctx, "shell progress fixture")
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			batch, err := conversation.TakeFollowUps(ctx)
+			consumed <- batch
+			return "shell result", err
+		}),
+		shellPost: func(context.Context, string, string, string) error { return nil },
+		reply:     func(context.Context, incoming, string) error { return nil },
+	}
+	q := newInbox(ctx, b.cfg, b.turn)
+	q.handleShell = b.shellCompletionTurn
+	defer q.close()
+	defer release()
+	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+	receive(t, entered)
+	for _, entry := range []struct{ id, text string }{{"om_shellFollow1", "继续查"}, {"om_shellFollow2", "在吗？"}} {
+		require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, in.group, in.chat, entry.id, "", entry.text)))
+	}
+	receive(t, edited)
+	release()
+	require.Equal(t, []string{"继续查", "在吗？"}, receive(t, consumed))
+	q.workers.Wait()
+	turns := handoffFixtureTurns(t, store, mapping)
+	require.Len(t, turns, 1)
+	assert.Contains(t, turns[0].User, "继续查")
+	assert.Contains(t, turns[0].User, "在吗？")
 }
 
 func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
@@ -761,11 +834,13 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	defer shutdownSecond()
 	defer finishCompletion()
 	receive(t, completionEntered)
+	// A message arriving before the last checkpoint now legitimately joins
+	// the completion. Test independent replay after the final post instead.
+	finishCompletion()
+	receive(t, sent)
 	evt.Event.Message.MessageId = new("om_after")
 	evt.Event.Message.Content = new(`{"text":"after completion"}`)
 	require.NoError(t, b.receiver(q)(ctx, evt))
-	finishCompletion()
-	receive(t, sent)
 	receive(t, replied)
 	stopSecond()
 	q.workers.Wait()
