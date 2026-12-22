@@ -37,7 +37,7 @@ func (b bot) sendIncognitoMenu(ctx context.Context, in incoming, key conversatio
 	req, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
 	if b.menus == nil || b.menus.send == nil {
-		return errors.New("Feishu card sender unavailable")
+		return errors.New("incognito card sender unavailable")
 	}
 	_, err = b.menus.send(req, in, "incognito_"+menu.Token, incognitoCard(menu, 0))
 	return err

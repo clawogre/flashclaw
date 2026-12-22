@@ -29,7 +29,7 @@ func sendIncognitoMenu(ctx context.Context, b *bot.Bot, k conversation.Key, menu
 		return err
 	}
 	if !acknowledgesTopic(msg, k) || msg.ID == 0 {
-		return errors.New("Telegram incognito menu receipt unavailable")
+		return errors.New("incognito menu receipt unavailable")
 	}
 	noteBotMessage(ctx, msg, nil)
 	return nil
