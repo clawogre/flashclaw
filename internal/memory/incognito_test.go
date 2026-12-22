@@ -81,7 +81,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	require.NoError(t, store.Close())
 	store, err = sqlite.Open(ctx, dbPath)
 	require.NoError(t, err)
-	channels, bound, scope = open()
+	channels, bound, _ = open()
 	j = channels.PendingInbox(identity, allowTestScope)
 	rows, err := j.Load(ctx)
 	require.NoError(t, err)
