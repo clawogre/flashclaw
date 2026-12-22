@@ -291,6 +291,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	shells = tools.NewScopedBackgroundShells(ctx, &scopedJobs, chatIDs, false, workspace, logger, wakeShellTopic)
 	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	ackSlots := make(chan struct{}, maxCallbackAcks)
+	incognitoSlots := make(chan struct{}, maxCallbackAcks)
 	notices := make(chan accessNotice, accessNoticeQueueSize)
 	recent := make(map[int64]struct{})
 	recentCallbacks := make(map[string]struct{})
@@ -438,7 +439,16 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			return
 		}
 		if strings.HasPrefix(q.Data, promptmenu.Prefix) {
-			handleIncognitoCallback(intake, b, storage, q, userID, allowedChats, logger)
+			// An edit or callback receipt must not block polling for other chats.
+			select {
+			case incognitoSlots <- struct{}{}:
+				workers.Go(func() {
+					defer func() { <-incognitoSlots }()
+					handleIncognitoCallback(intake, b, storage, q, userID, allowedChats, logger)
+				})
+			default:
+				logger.Warn("Telegram incognito callback limit reached")
+			}
 			return
 		}
 		m := q.Message.Message

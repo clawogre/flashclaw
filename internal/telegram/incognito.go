@@ -24,10 +24,15 @@ func incognitoMarkup(menu sqlite.IncognitoMenu, page int) models.InlineKeyboardM
 }
 
 func sendIncognitoMenu(ctx context.Context, b *bot.Bot, k conversation.Key, menu sqlite.IncognitoMenu) error {
-	req, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, err := b.SendMessage(req, &bot.SendMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.Heading, ReplyMarkup: incognitoMarkup(menu, 0)})
-	return err
+	msg, err := sendTelegram(ctx, k.ChatID, outboxSendText, 5*time.Second, b.SendMessage, &bot.SendMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.Heading, ReplyMarkup: incognitoMarkup(menu, 0)})
+	if err != nil {
+		return err
+	}
+	if !acknowledgesTopic(msg, k) || msg.ID == 0 {
+		return errors.New("Telegram incognito menu receipt unavailable")
+	}
+	noteBotMessage(ctx, msg, nil)
+	return nil
 }
 
 func handleIncognitoCallback(ctx context.Context, b *bot.Bot, storage *sqlite.Channels, q *models.CallbackQuery, userID int64, allowed map[int64]bool, logger *zap.Logger) {

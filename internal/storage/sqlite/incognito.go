@@ -134,7 +134,7 @@ func (c *Channels) ChangeIncognito(ctx context.Context, identity Identity, autho
 		return IncognitoMenu{}, ErrStalePromptSelection
 	}
 	var prompt sql.NullString
-	resultErr := error(nil)
+	var resultErr error
 	switch {
 	case action == -1:
 		var names []string

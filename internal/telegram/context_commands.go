@@ -80,7 +80,7 @@ func telegramCommandArgs(m *models.Message, me *models.BotFullInfo) (contextComm
 	if m.ForwardOrigin != nil || m.IsAutomaticForward || m.ViaBot != nil || m.SenderBusinessBot != nil || m.IsFromOffline {
 		return "", "", command == commandDebug
 	}
-	// Only the command token matters; formatting of ignored arguments is fine.
+	// Exclude linked or artifact-wrapped command tokens; arguments are plain text.
 	start := utf16Units(m.Text[:strings.Index(m.Text, token)])
 	end := start + utf16Units(token)
 	if slices.ContainsFunc(m.Entities, func(e models.MessageEntity) bool {
@@ -149,6 +149,7 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 				menuErr = sendIncognitoMenu(ctx, b, k, menu)
 			}
 			if menuErr != nil {
+				err = menuErr
 				deliverTurn(ctx, b, k, "context_command", finalReply{text: "无痕会话已创建，但选择卡发送失败。请重发 /new 无痕。"}, nil, turnID, turnLogger)
 			}
 			return true
