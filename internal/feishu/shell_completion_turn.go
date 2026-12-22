@@ -96,6 +96,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	ctx = queueTurn.withTurnInput(ctx, mapping.Scope, turnInputOptions{
+		checkpointOnly: true,
 		inspectFile: func(ctx context.Context, in incoming) incoming {
 			return b.inspectFileCandidate(ctx, in, key, mapping.Scope)
 		},

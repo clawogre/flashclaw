@@ -565,7 +565,7 @@ func TestFeishuShellCompletionConsumesFollowUpsAndUpdatesCard(t *testing.T) {
 	defer release()
 	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
 	receive(t, entered)
-	for _, entry := range []struct{ id, text string }{{"om_shell_follow1", "继续查"}, {"om_shell_follow2", "在吗？"}} {
+	for _, entry := range []struct{ id, text string }{{"om_shellFollow1", "继续查"}, {"om_shellFollow2", "在吗？"}} {
 		require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, in.group, in.chat, entry.id, "", entry.text)))
 	}
 	receive(t, edited)
@@ -831,11 +831,13 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	defer shutdownSecond()
 	defer finishCompletion()
 	receive(t, completionEntered)
+	// A message arriving before the last checkpoint now legitimately joins
+	// the completion. Test independent replay after the final post instead.
+	finishCompletion()
+	receive(t, sent)
 	evt.Event.Message.MessageId = new("om_after")
 	evt.Event.Message.Content = new(`{"text":"after completion"}`)
 	require.NoError(t, b.receiver(q)(ctx, evt))
-	finishCompletion()
-	receive(t, sent)
 	receive(t, replied)
 	stopSecond()
 	q.workers.Wait()

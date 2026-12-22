@@ -17,6 +17,7 @@ func (in incoming) followUpText() bool {
 
 type turnInputOptions struct {
 	pendingID         int64
+	checkpointOnly    bool
 	reportCompact     func(error)
 	bound             *scopedTurnTickers
 	claimed           func() bool
@@ -284,6 +285,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			}
 		}
 		return ""
+	}
+	if opts.checkpointOnly {
+		// Shell completion turns gain queued input at request boundaries without
+		// advertising a new tool. query_shell can still wake on user input.
+		return tools.WithTurnInputObserver(ctx, func(ctx context.Context) tools.WaitReason { return waitForInput(ctx, false) })
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		defer func() {
