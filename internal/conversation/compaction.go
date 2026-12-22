@@ -242,13 +242,20 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	var imageIDs []string
 	throughID := state.ThroughID
 	err = s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
-		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
+		ids := turn.ImageIDs
+		if turn.Inputs != nil {
+			ids = nil
+			for _, in := range turn.Inputs {
+				ids = append(ids, in.ImageIDs...)
+			}
+		}
+		if err := ValidateImageIDs(ids); err != nil {
 			return err
 		}
-		imageIDs = append(imageIDs, turn.ImageIDs...)
+		imageIDs = append(imageIDs, ids...)
 		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Unfinished()}
 		if !imageReplayOnly(ctx) {
-			entry.ImageIDs = turn.ImageIDs
+			entry.ImageIDs = ids
 		}
 		if len(turn.ToolRounds) != 0 {
 			imageIDs = append(imageIDs, turn.RetrievedImageIDs()...)

@@ -19,11 +19,21 @@ type StoredTurn struct {
 	ID int64
 	Turn
 	// State overrides legacy inference from the final answer and tool results.
-	State             string
-	ImageIDs          []string
-	ImageGroupID      string
-	ToolRounds        []StoredToolRound
+	State        string
+	ImageIDs     []string
+	ImageGroupID string
+	ToolRounds   []StoredToolRound
+	// Inputs preserves individual boundaries when a later input has images.
+	Inputs            []StoredTurnInput
 	MemoryReplyTarget string
+}
+
+// StoredTurnInput is one user input at its position among tool rounds.
+type StoredTurnInput struct {
+	Text            string
+	ImageIDs        []string
+	ImageGroupID    string
+	AfterToolRounds int
 }
 
 // Unfinished reports whether the turn ended without a final answer or terminal result.

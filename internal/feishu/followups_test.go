@@ -439,7 +439,12 @@ func TestFeishuImageFollowUpBatch(t *testing.T) {
 				assert.Len(t, notices, 1)
 				assert.Contains(t, receive(t, notices), "正文图片未收到")
 			} else {
-				assert.Len(t, turns[0].ImageIDs, 1)
+				require.Len(t, turns[0].Inputs, 4)
+				assert.Contains(t, turns[0].Inputs[1].Text, "Read the center pixel")
+				assert.Len(t, turns[0].Inputs[1].ImageIDs, 1)
+				assert.Equal(t, 1, turns[0].Inputs[1].AfterToolRounds)
+				assert.Contains(t, turns[0].Inputs[2].Text, "飞书入站文件")
+				assert.Contains(t, turns[0].Inputs[3].Text, "After the file")
 				assert.Empty(t, notices)
 			}
 		})
