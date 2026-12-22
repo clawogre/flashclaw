@@ -148,7 +148,16 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 				}
 			} else {
 				assert.Empty(t, images)
-				assert.Nil(t, conversation.ImageStore(ctx), "a fresh chat has no image tools or replay store")
+				catalog := conversation.ImageStore(ctx)
+				if assert.NotNil(t, catalog, "a first turn can receive scoped image follow-ups") {
+					_, err := catalog.Get(ctx, imageID)
+					assert.Error(t, err, "the new scope must not resolve the other chat's image")
+				}
+				if turnTools := tools.ForTurn(ctx, nil); turnTools != nil {
+					for _, definition := range turnTools.Definitions() {
+						assert.NotContains(t, []string{"get_image", "import_image"}, definition.Name)
+					}
+				}
 			}
 			return "fixture reply", nil
 		}),
