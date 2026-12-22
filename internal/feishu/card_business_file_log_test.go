@@ -227,7 +227,7 @@ func TestFeishuShellProgressFileLogSeparatesPreflightAndReceipt(t *testing.T) {
 					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_shellcard","chat_id":"oc_fixture"}}`), nil
 				})))
 			b := bot{scoped: session, cards: newProgressCards(api), logger: zap.NewNop()}
-			_, finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited})
+			_, _, finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited}, new(progressHistory))
 			finish()
 			rows := readCardBusinessEvents(t, dir, "Feishu progress card delivery")
 			if allowed {
