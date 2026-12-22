@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,4 +59,50 @@ func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
 	assert.True(t, overridden)
 	assert.Equal(t, "Feishu fixed rules", prompt)
 	assert.NotNil(t, b.handleIncognitoCallback(ctx, click).Toast)
+}
+
+func TestFeishuIncognitoSelectionWaitSurvivesShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "prompts"), 0700))
+		db, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+		require.NoError(t, err)
+		defer db.Close()
+		root, err := os.OpenRoot(dir)
+		require.NoError(t, err)
+		defer root.Close()
+		channels := sqlite.NewChannels(db, sqlite.MediaRoots{Images: root}, sqlite.WithIncognitoPrompts(dir, nil))
+		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
+			t.Error("a model request started before selection")
+			return "", nil
+		})}
+		evt := questionTextEvent(t, false, "oc_private", "om_pending", "", "keep this input")
+		in, ok := accept(b.cfg, evt)
+		require.True(t, ok)
+		scope := scopeFor(b.cfg, in)
+		bound, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, b.model, b.authorizeIdentity, false)
+		require.NoError(t, err)
+		require.NoError(t, bound.History.ResetIncognito(ctx, bound.Key))
+		require.NoError(t, bound.Close())
+
+		intake, stop := context.WithCancel(ctx)
+		defer stop()
+		work, _, observe, closeService := conversation.ServiceShutdown(intake)
+		defer closeService()
+		q, closeInbox := b.startInboxWithIntake(work, intake, observe)
+		defer closeInbox()
+		require.NoError(t, b.receiver(q)(ctx, evt))
+		synctest.Wait() // The worker is blocked awaiting selection, not in the model.
+		stop()
+		observe()
+		q.workers.Wait()
+		rows, err := q.journal(scope).Load(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, in.id, rows[0].NativeKey)
+		candidates, err := channels.RestartCandidates(ctx, feishuIdentity(scope), b.authorizeIdentity)
+		require.NoError(t, err)
+		assert.Empty(t, candidates, "a queued input must not create a model restart marker")
+	})
 }

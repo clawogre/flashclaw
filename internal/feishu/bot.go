@@ -174,6 +174,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	defer release()
 	if in.command == "" || in.command == chatcommands.Compact {
 		if outcome = b.scoped.History.AwaitPromptSelection(ctx, key); outcome != nil {
+			if restart == nil && conversation.IsShutdown(ctx) {
+				// No model turn has started. The journal owns durable inputs;
+				// only report non-durable inputs as dropped at shutdown.
+				completed = true
+				if queueTurn.recovery != nil {
+					queueTurn.recovery.dropped = appendFeishuDropped(queueTurn.recovery.dropped, in)
+				}
+			}
 			return
 		}
 	}
