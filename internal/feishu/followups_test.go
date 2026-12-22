@@ -1,9 +1,12 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -14,11 +17,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
@@ -304,6 +309,140 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func TestFeishuImageFollowUpBatch(t *testing.T) {
+	for _, tc := range []struct {
+		backend string
+		missing bool
+	}{{"openai", false}, {"codex", false}, {"openai", true}} {
+		name := tc.backend
+		if tc.missing {
+			name += "-missing"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			store, channels := storetest.Open(t, t.TempDir())
+			initial := fixtureEvent(t)
+			fixtureGroup(initial.Event.Message)
+			in, ok := accept(fixtureConfig, initial)
+			require.True(t, ok)
+			scope := scopeFor(fixtureConfig, in)
+			bound := bindFeishuFixture(t, channels, scope)
+			mapping := feishuMapping{Key: bound.Key, Scope: scope}
+			var pngBody bytes.Buffer
+			require.NoError(t, png.Encode(&pngBody, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
+			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret, lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.Path {
+					case "/open-apis/auth/v3/tenant_access_token/internal":
+						return imageLookupResponse(syntheticImageToken), nil
+					case "/open-apis/im/v1/messages/om_followImage/resources/img_v3_fixture":
+						if tc.missing {
+							return fixtureResponse(http.StatusNotFound, `{"code":230001}`), nil
+						}
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(pngBody.Bytes()))}, nil
+					default:
+						return nil, errors.New("unexpected image request")
+					}
+				}))))
+			entered, proceed := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			var requests int
+			provider := followUpFixtureProvider(t, tc.backend, skillTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				requests++
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				if requests == 1 {
+					close(entered)
+					select {
+					case <-proceed:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					return followUpToolResponse(tc.backend, "manage_ticker", `{"action":"list"}`, false), nil
+				}
+				if requests != 2 {
+					return nil, errors.New("unexpected additional model request")
+				}
+				var envelope struct {
+					Messages, Input []struct {
+						Role    string
+						Content json.RawMessage
+					}
+				}
+				if err := json.Unmarshal(data, &envelope); err != nil {
+					return nil, err
+				}
+				var inputs []string
+				for _, item := range append(envelope.Messages, envelope.Input...) {
+					if item.Role == "user" {
+						inputs = append(inputs, string(item.Content))
+					}
+				}
+				if assert.GreaterOrEqual(t, len(inputs), 4) {
+					tail := inputs[len(inputs)-3:]
+					assert.Contains(t, tail[0], "Read the center pixel")
+					assert.Contains(t, tail[1], "飞书入站文件")
+					assert.Contains(t, tail[2], "After the file")
+					if tc.missing {
+						assert.Contains(t, tail[0], followUpMissingImage)
+						assert.NotContains(t, tail[0], "data:image/")
+					} else {
+						assert.Contains(t, tail[0], "data:image/png;base64,")
+						assert.NotContains(t, tail[0], followUpMissingImage)
+					}
+				}
+				if tc.backend == "codex" {
+					return followUpCodexResponse([]map[string]any{{"type": "message", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": "Seen"}}}}), nil
+				}
+				return fixtureResponse(http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Seen"}}]}`), nil
+			}))
+			notices := make(chan string, 3)
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: provider,
+				images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
+				reply: func(_ context.Context, source incoming, body string) error {
+					if source.id == "om_followImage" {
+						notices <- assertSingleMarkdownPost(t, body)
+					}
+					return nil
+				},
+			}
+			q := newInbox(ctx, b.cfg, b.turn)
+			q.downloads = make(map[feishuScope]*inboundfiles.Scope)
+			q.fetchFile = func(ctx context.Context, _ feishuScope, _ incoming, _ int) (string, error) {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			defer q.close()
+			defer release()
+			submit := b.receiver(q)
+			require.NoError(t, submit(ctx, initial))
+			receive(t, entered)
+			post := fixtureImagePost(t, postAt, postCaption, postImg)
+			post.Event.Message.MessageId = new("om_followImage")
+			require.NoError(t, submit(ctx, post))
+			require.NoError(t, q.submit(ctx, incoming{chat: in.chat, id: "om_followFile", group: true, fileBody: new(`{"file_name":"fixture.txt"}`)}))
+			require.NoError(t, submit(ctx, questionTextEvent(t, in.group, in.chat, "om_followText", "", "After the file")))
+			release()
+			q.workers.Wait()
+			require.Equal(t, 2, requests)
+			turns := handoffFixtureTurns(t, store, mapping)
+			require.Len(t, turns, 1)
+			assert.Contains(t, turns[0].User, "After the file")
+			if tc.missing {
+				assert.Empty(t, turns[0].ImageIDs)
+				assert.Len(t, notices, 1)
+				assert.Contains(t, receive(t, notices), "正文图片未收到")
+			} else {
+				assert.Len(t, turns[0].ImageIDs, 1)
+				assert.Empty(t, notices)
+			}
+		})
 	}
 }
 

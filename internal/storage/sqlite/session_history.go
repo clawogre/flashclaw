@@ -123,7 +123,7 @@ func (h *TextHistory) AddUserInputs(ctx context.Context, key conversation.Key, i
 	}
 	return h.store.write(ctx, func(q *db.Queries) error {
 		for _, input := range inputs {
-			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}, nil)); err != nil {
+			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}, input.ImageIDs)); err != nil {
 				return err
 			}
 		}

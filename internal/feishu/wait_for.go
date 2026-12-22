@@ -15,16 +15,22 @@ func (in incoming) followUpText() bool {
 	return in.command == "" && in.postNotice == "" && !in.image && (in.download != nil || !in.hasFileCandidate() && in.text != "") && (in.group || in.privateAuthorized)
 }
 
+func (in incoming) followUpImage() bool {
+	return in.command == "" && in.postNotice == "" && in.image && (in.group || in.privateAuthorized)
+}
+
 type turnInputOptions struct {
-	pendingID         int64
-	reportCompact     func(error)
-	bound             *scopedTurnTickers
-	claimed           func() bool
-	report            func([]string)
-	inspectFile       func(context.Context, incoming) incoming
-	reportFileFailure func(incoming)
-	observeFollowUp   func(incoming)
-	observeSavedInput func(incoming)
+	pendingID          int64
+	reportCompact      func(error)
+	bound              *scopedTurnTickers
+	claimed            func() bool
+	report             func([]string)
+	inspectFile        func(context.Context, incoming) incoming
+	loadImages         func(context.Context, incoming) ([]string, error)
+	reportImageFailure func(incoming)
+	reportFileFailure  func(incoming)
+	observeFollowUp    func(incoming)
+	observeSavedInput  func(incoming)
 }
 
 func (work laneWork) followUpText() bool {
@@ -135,8 +141,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		cancelFileCheck()
 		fileChecked = nil
 	}
+	followUp := func(work laneWork) bool {
+		return work.followUpText() || opts.loadImages != nil && work.message.followUpImage()
+	}
 	eligible := func() bool {
-		return canTake() && l.waiting[0].followUpText() && !headSeparate()
+		return canTake() && followUp(l.waiting[0]) && !headSeparate()
 	}
 	// Observe the next input without applying selection edits or claiming work.
 	queuedBehindSelectionEdits := func() bool {
@@ -148,13 +157,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return false
 		}
 		work := l.waiting[i]
-		return separate(work.message) || (work.followUpText() && canTake())
+		return separate(work.message) || (followUp(work) && canTake())
 	}
 	ctx, markCompact := conversation.WithBatchCompact(ctx, opts.reportCompact)
 	var batchIDs []string
 	var savedCandidates []incoming
 	logCtx := ctx // Includes the model turn ID, unlike the lane's base context.
-	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
+	take := func() ([]incoming, error) {
 		var selected []queuedMessageEvent
 		q.mu.Lock()
 		defer func() {
@@ -168,7 +177,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		}
 		batchIDs = batchIDs[:0]
 		savedCandidates = savedCandidates[:0]
-		var batch []conversation.UserInput
+		var batch []incoming
 		appendInput := func(in incoming) {
 			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
 			batchIDs = append(batchIDs, in.id)
@@ -179,7 +188,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				savedCandidates = append(savedCandidates, in)
 			}
 			pendingReceipts.Include(in.pendingID)
-			batch = append(batch, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+			batch = append(batch, in)
 		}
 		if turn.compactBatch != nil {
 			markCompact()
@@ -217,6 +226,33 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			appendInput(in)
 		}
 		return batch, nil
+	}
+	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
+		batch, err := take()
+		if err != nil || len(batch) == 0 {
+			return nil, err
+		}
+		// The batch is detached: media I/O must not block admission or /new.
+		inputs := make([]conversation.UserInput, 0, len(batch))
+		for _, in := range batch {
+			input := conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()}
+			if in.image && opts.loadImages != nil {
+				ids, err := opts.loadImages(logCtx, in)
+				if err := logCtx.Err(); err != nil {
+					return nil, err
+				}
+				if err != nil || len(ids) == 0 {
+					input.Text = strings.TrimSpace(input.Text + "\n" + followUpMissingImage)
+					if opts.reportImageFailure != nil {
+						opts.reportImageFailure(in)
+					}
+				} else {
+					input.ImageIDs = ids
+				}
+			}
+			inputs = append(inputs, input)
+		}
+		return inputs, logCtx.Err()
 	})
 	if opts.report != nil || opts.observeSavedInput != nil {
 		ctx = conversation.WithFollowUpObserver(ctx, func() {

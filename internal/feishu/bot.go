@@ -410,7 +410,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return finalSegment.Join(prefix, attachments.filter(text))
 	})
-	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+	modelCtx, inputOptions := b.withFollowUpImages(modelCtx, key, scope, &reactions, turnInputOptions{
 		pendingID: in.pendingID,
 		reportCompact: func(err error) {
 			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
@@ -431,6 +431,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			}
 		},
 	})
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, inputOptions)
 	if bound != nil {
 		modelCtx = bindTickerManager(modelCtx, key, bound)
 	}
@@ -709,7 +710,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { evaluated = id })
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
-	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+	modelCtx, inputOptions := b.withFollowUpImages(modelCtx, key, scope, &reactions, turnInputOptions{
 		reportCompact: func(err error) {
 			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
 				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
@@ -733,6 +734,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			}
 		},
 	})
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, inputOptions)
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
