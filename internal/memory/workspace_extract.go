@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,26 +133,43 @@ func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) m
 	if row.FinalText != nil {
 		turn.Assistant = *row.FinalText
 	}
+	// Preserve the order between user follow-ups and tool rounds. Keep the
+	// compact representation for turns that have no tool history.
+	withTools := slices.ContainsFunc(row.Steps, func(step sqlite.Step) bool { return step.Kind == "tool_round" })
 	var inputs, references []string
 	for _, step := range row.Steps {
 		switch step.Kind {
 		case "input":
-			inputs = append(inputs, step.Body)
 			var metadata struct {
 				ReplyTarget string `json:"reply_target"`
 			}
-			if len(step.Metadata) != 0 && json.Unmarshal(step.Metadata, &metadata) == nil && metadata.ReplyTarget != "" {
-				references = append(references, metadata.ReplyTarget)
+			if len(step.Metadata) != 0 && json.Unmarshal(step.Metadata, &metadata) != nil {
+				metadata.ReplyTarget = ""
 			}
+			entry := memoryStep{Kind: step.Kind, Text: step.Body, ReplyTarget: metadata.ReplyTarget}
 			if withImages {
+				entry.ImageIDs = step.ImageIDs
 				turn.ImageIDs = append(turn.ImageIDs, step.ImageIDs...)
 			}
-		case "tool_round":
-			if withImages {
-				for _, call := range step.Calls {
-					turn.RetrievedImageIDs = append(turn.RetrievedImageIDs, call.ImageIDs...)
+			if withTools {
+				turn.Steps = append(turn.Steps, entry)
+			} else {
+				inputs = append(inputs, step.Body)
+				if metadata.ReplyTarget != "" {
+					references = append(references, metadata.ReplyTarget)
 				}
 			}
+		case "tool_round":
+			entry := memoryStep{Kind: step.Kind, Text: step.Body}
+			for _, call := range step.Calls {
+				item := memoryToolCall{Name: call.Name, Arguments: call.Arguments, Result: call.Result}
+				if withImages {
+					item.ImageIDs = call.ImageIDs
+					turn.RetrievedImageIDs = append(turn.RetrievedImageIDs, call.ImageIDs...)
+				}
+				entry.Calls = append(entry.Calls, item)
+			}
+			turn.Steps = append(turn.Steps, entry)
 		}
 	}
 	turn.User = strings.Join(inputs, "\n\n")

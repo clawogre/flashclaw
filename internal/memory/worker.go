@@ -111,15 +111,31 @@ func newEpochPageError(err error, afterTurnID, targetVersion int64) *epochPageEr
 	return &epochPageError{reason: reason, afterTurnID: afterTurnID, targetVersion: targetVersion}
 }
 
+type memoryToolCall struct {
+	Name      string   `json:"name"`
+	Arguments string   `json:"arguments"`
+	Result    *string  `json:"result"`
+	ImageIDs  []string `json:"image_ids,omitempty"`
+}
+
+type memoryStep struct {
+	Kind        string           `json:"kind"`
+	Text        string           `json:"text,omitempty"`
+	ReplyTarget string           `json:"reply_target,omitempty"`
+	ImageIDs    []string         `json:"image_ids,omitempty"`
+	Calls       []memoryToolCall `json:"calls,omitempty"`
+}
+
 type memoryTurn struct {
-	ID                int64    `json:"id"`
-	User              string   `json:"user"`
-	Assistant         string   `json:"assistant,omitempty"`
-	ReplyTarget       string   `json:"reply_target,omitempty"`
-	ImageIDs          []string `json:"image_ids,omitempty"`
-	RetrievedImageIDs []string `json:"retrieved_image_ids,omitempty"`
-	Unfinished        bool     `json:"unfinished"`
-	New               bool     `json:"new"`
+	ID                int64        `json:"id"`
+	User              string       `json:"user,omitempty"`
+	Assistant         string       `json:"assistant,omitempty"`
+	ReplyTarget       string       `json:"reply_target,omitempty"`
+	ImageIDs          []string     `json:"image_ids,omitempty"`
+	RetrievedImageIDs []string     `json:"retrieved_image_ids,omitempty"`
+	Steps             []memoryStep `json:"steps,omitempty"`
+	Unfinished        bool         `json:"unfinished"`
+	New               bool         `json:"new"`
 }
 
 type dailyInput struct {

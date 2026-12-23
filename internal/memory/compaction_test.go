@@ -60,8 +60,8 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 				require.NoError(t, history.FinishTurn(ctx, key, id, "historical reply"))
 			}
 			first := begin("historical input")
-			// Tool results exceed the active context budget, but are not part
-			// of the snapshot supplied to the memory model.
+			// Tool results trigger automatic compaction, but the sealed epoch
+			// must still supply their full text to the memory model.
 			calls := []conversation.ToolCall{{ID: "a", Name: "fixture", Arguments: "{}"},
 				{ID: "b", Name: "fixture", Arguments: "{}"}, {ID: "c", Name: "fixture", Arguments: "{}"}}
 			round, err := history.SaveToolRound(ctx, key, first, "", calls)
@@ -123,10 +123,21 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.Greater(t, next.StableThrough, last)
 			require.Equal(t, next.StableThrough, next.MemorizedThrough)
 			require.Len(t, extracted, 2)
-			require.Equal(t, []memoryTurn{
-				{ID: first, User: "historical input", Assistant: "historical reply", New: true},
-				{ID: last, User: "retained tail", Assistant: tailReply, Unfinished: tc.unfinished, New: true},
-			}, extracted[0].Turns)
+			require.Len(t, extracted[0].Turns, 2)
+			firstInput := extracted[0].Turns[0]
+			require.Len(t, firstInput.Steps, 2)
+			require.Equal(t, memoryStep{Kind: "input", Text: "historical input"}, firstInput.Steps[0])
+			tools := firstInput.Steps[1]
+			require.Equal(t, "tool_round", tools.Kind)
+			require.Len(t, tools.Calls, len(calls))
+			for i, call := range tools.Calls {
+				require.Equal(t, calls[i].Name, call.Name)
+				require.Equal(t, calls[i].Arguments, call.Arguments)
+				require.True(t, call.Result != nil && *call.Result == result, "tool %d result must arrive intact", i)
+			}
+			firstInput.Steps = nil
+			require.Equal(t, memoryTurn{ID: first, Assistant: "historical reply", New: true}, firstInput)
+			require.Equal(t, memoryTurn{ID: last, User: "retained tail", Assistant: tailReply, Unfinished: tc.unfinished, New: true}, extracted[0].Turns[1])
 			require.Equal(t, "compressed history", extracted[1].PreviousSummary)
 			require.Equal(t, []memoryTurn{
 				{ID: last, User: "retained tail", Assistant: tailReply, Unfinished: tc.unfinished},
@@ -240,7 +251,15 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 				require.Len(t, input.Turns, pageSize+1)
 				require.Equal(t, memoryTurn{ID: first, User: oldBody, ImageIDs: []string{initial}}, input.Turns[0])
 				require.Empty(t, input.Turns[1].ImageIDs)
-				require.Equal(t, memoryTurn{ID: last, User: caption, ImageIDs: []string{initial}, RetrievedImageIDs: []string{retrieved, initial}, New: true}, input.Turns[pageSize])
+				require.Equal(t, memoryTurn{ID: last, ImageIDs: []string{initial}, RetrievedImageIDs: []string{retrieved, initial}, New: true, Steps: []memoryStep{
+					{Kind: "input", Text: caption, ImageIDs: []string{initial}},
+					{Kind: "tool_round", Calls: []memoryToolCall{
+						{Name: "get_image", Arguments: "{}", Result: new(conversation.ImageToolResult(retrieved)), ImageIDs: []string{retrieved}},
+						{Name: "read_file", Arguments: "{}", Result: new(literal)},
+						{Name: "get_image", Arguments: "{}", Result: new(conversation.ImageToolResult(initial)), ImageIDs: []string{initial}},
+						{Name: "get_image", Arguments: "{}"},
+					}},
+				}}, input.Turns[pageSize])
 				require.Equal(t, []string{initial, initial, retrieved, initial}, ids)
 				_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, counted), payload, ids)
 				if err != nil {
