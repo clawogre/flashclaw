@@ -50,7 +50,7 @@ func copilotReviewSession(t *testing.T, inference copilotTransport) *CopilotSess
 	return session
 }
 
-func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
+func TestCopilotInferenceTracePreservesRequestBody(t *testing.T) {
 	const escaped = `"fixture-copilot-\u0073ecret"`
 	const marker = "private-fixture-upstream-diagnostic"
 	for _, tc := range []struct {
@@ -63,8 +63,9 @@ func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
 			copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "", 200, true, true},
 		{"literal credential output", "fixture input", copilotSSE(copilotResponsesText(strconv.Quote(fixtureCopilotToken))), "untrusted_sse_wire", "", 200, true, false},
 		{"escaped credential output", "fixture input", copilotSSE(copilotResponsesText(escaped)), "untrusted_sse_wire", "", 200, true, false},
-		{"credential input", fixtureCopilotToken, copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "credential_safety", 200, true, true},
-		{"escaped credential input", `fixture-copilot-\u0073ecret`, copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "credential_safety", 200, true, true},
+		{"credential input", fixtureCopilotToken, copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "", 200, true, true},
+		{"escaped credential input", `fixture-copilot-\u0073ecret`, copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "", 200, true, true},
+		{"ordinary backslashes", `read C:\work\file.txt`, copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "", 200, true, true},
 		{"oversized input", strings.Repeat("x", tracing.PayloadLimit/2), copilotSSE(copilotResponsesText(`"fixture output"`)), "untrusted_sse_wire", "size_limit", 200, true, true},
 		{"error body", "fixture input", `{"error":"` + marker + `","token":` + escaped + `}`, "untrusted_error_body", "", 401, true, false},
 		{"disabled", "fixture input", copilotSSE(copilotResponsesText(`"fixture output"`)), "", "", 200, false, true},
@@ -91,8 +92,8 @@ func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				assert.False(t, bytes.Contains(payload, []byte(fixtureCopilotToken)))
-				assert.False(t, bytes.Contains(payload, []byte(`\u0073ecret`)))
+				assert.NotContains(t, string(payload), "Bearer "+fixtureCopilotToken)
+				assert.NotContains(t, string(payload), "X-Test-Credential")
 				assert.False(t, bytes.Contains(payload, []byte(marker)))
 				var packet collector.ExportTraceServiceRequest
 				if err := proto.Unmarshal(payload, &packet); err != nil {
@@ -154,7 +155,10 @@ func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
 			assert.Equal(t, tc.inputLoss, fields[metadata+"input_loss"])
 			if tc.inputLoss == "" {
 				assert.NotEmpty(t, fields[metadata+"raw_request_gzip_base64"])
-				assert.Contains(t, fields["langfuse.observation.input"], "fixture input")
+				assert.Contains(t, fields["langfuse.observation.input"], strconv.Quote(tc.request))
+				if !strings.Contains(tc.request, fixtureCopilotToken) {
+					assert.NotContains(t, fields["langfuse.observation.input"], fixtureCopilotToken)
+				}
 			} else {
 				assert.Empty(t, fields["langfuse.observation.input"])
 				assert.NotContains(t, fields, metadata+"raw_request_gzip_base64")
