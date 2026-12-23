@@ -18,6 +18,13 @@ func SystemPrompt(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// IsIncognito reports whether the session applied an explicit incognito prompt,
+// including when the user selected no prompts and the override is empty.
+func IsIncognito(ctx context.Context) bool {
+	_, ok := ctx.Value(sessionPromptKey{}).(string)
+	return ok
+}
+
 func (s *Session) withSessionPrompt(ctx context.Context) (context.Context, error) {
 	store, ok := s.store.(interface {
 		SessionPrompt(context.Context, Key) (string, bool, error)

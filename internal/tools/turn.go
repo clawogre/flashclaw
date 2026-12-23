@@ -63,6 +63,10 @@ func WithRecoveryTools(ctx context.Context, owns func(context.Context) bool) con
 }
 
 func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
+	// Incognito turns have no tool definitions, native bindings or skill discovery.
+	if conversation.IsIncognito(ctx) {
+		return nil
+	}
 	var recoveryOwner func(context.Context) bool
 	if conversation.IsRestartTurn(ctx) {
 		recoveryOwner, _ = ctx.Value(recoveryToolsKey{}).(func(context.Context) bool)
