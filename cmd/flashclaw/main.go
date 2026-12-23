@@ -250,7 +250,14 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	}
 	defer imageRoot.Close()
 	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root},
-		sqlite.WithTickerCommandRunner(tools.TickerCommandRunner(layout.WorkDir)))
+		sqlite.WithTickerCommandRunner(tools.TickerCommandRunner(layout.WorkDir)),
+		sqlite.WithIncognitoPrompts(layout.WorkDir, func(channel string) string {
+			base := layout.DataInstructions() + installedSourceInstructions("/usr/share/flashclaw", buildCommit())
+			if channel == "feishu" {
+				return workspace.FeishuPrompt(base)
+			}
+			return workspace.TelegramPrompt(base)
+		}))
 	remote, err := viking.New(cfg.OpenViking.BaseURL, cfg.OpenViking.APIKey)
 	if err != nil {
 		return err

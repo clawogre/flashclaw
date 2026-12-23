@@ -72,7 +72,7 @@ func TestWorkspaceSchemaAndAuthorization(t *testing.T) {
 				names = append(names, name)
 			}
 			require.NoError(t, rows.Err())
-			assert.Equal(t, []string{"channel_chats", "context_epochs", "conversations", "goose_db_version", "images", "inbound_media",
+			assert.Equal(t, []string{"channel_chats", "context_epochs", "conversations", "goose_db_version", "images", "inbound_media", "incognito_sessions",
 				"memory_rollup_results", "memory_rollup_settings", "pending_inputs", "restart_recovery", "session_tickers", "shell_jobs", "telegram_artifact_attempts", "ticker_events",
 				"tool_calls", "turn_steps", "turns"}, names)
 		})

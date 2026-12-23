@@ -69,6 +69,15 @@ type InboundMedium struct {
 	Caption            sql.NullString
 }
 
+type IncognitoSession struct {
+	ConversationID int64
+	Token          string
+	Revision       int64
+	Choices        string
+	Prompt         sql.NullString
+	RequestID      int64
+}
+
 type MemoryRollupResult struct {
 	Kind      string
 	SourceDay string
@@ -86,6 +95,7 @@ type PendingInput struct {
 	ConversationID int64
 	NativeKey      string
 	Payload        []byte
+	IncognitoReset int64
 }
 
 type RestartRecovery struct {

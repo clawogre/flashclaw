@@ -245,7 +245,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	requestLogCtx := servicelog.WithRequest(ctx)
 	retryUsed := false
 	for ctx.Err() == nil {
-		prompt, err := turnTools.WithSkillCatalog(m.prompt)
+		prompt, err := turnTools.WithSkillCatalog(conversation.SystemPrompt(ctx, m.prompt))
 		if err != nil {
 			return "", err
 		}

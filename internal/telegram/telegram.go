@@ -24,6 +24,7 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
+	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -41,6 +42,7 @@ const (
 )
 
 type incoming struct {
+	incognito         bool
 	recovered         bool
 	compactBatch      *[]incoming
 	download          *inboundfiles.File
@@ -289,6 +291,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	shells = tools.NewScopedBackgroundShells(ctx, &scopedJobs, chatIDs, false, workspace, logger, wakeShellTopic)
 	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	ackSlots := make(chan struct{}, maxCallbackAcks)
+	incognitoSlots := make(chan struct{}, maxCallbackAcks)
 	notices := make(chan accessNotice, accessNoticeQueueSize)
 	recent := make(map[int64]struct{})
 	recentCallbacks := make(map[string]struct{})
@@ -320,6 +323,14 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		item.update = id
 		outcome := "enqueued"
 		switch worker.queue.admit(item, time.Now()) {
+		case inboxIncognitoResetNotSaved:
+			admit("incognito_reset_not_saved")
+			if item.messageID > 0 {
+				if err := queueIncognitoAdmissionNotice(intake, outbox, b, k, item.messageID); err != nil && intake.Err() == nil {
+					logger.Warn("Telegram incognito admission notice not queued", zap.Int("message_id", item.messageID))
+				}
+			}
+			return
 		case inboxStoreFailed:
 			admit("store_failed")
 			logger.Warn("Telegram pending input not saved")
@@ -371,7 +382,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 		id := updateIdentity{updateID: u.ID}
 		logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "received")
-		command, ignored := telegramCommand(m, me)
+		command, args, ignored := telegramCommandArgs(m, me)
 		if ignored {
 			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "not_routable")
 			noteVisible(b, m)
@@ -409,6 +420,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
+			item.incognito = promptmenu.Requested(item.command, args)
 			if journaledInput(item) {
 				payload, err := json.Marshal(m)
 				if err != nil {
@@ -432,6 +444,19 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			return
 		}
 		if q.ID == "" || len(q.ID) > 256 || intake.Err() != nil {
+			return
+		}
+		if strings.HasPrefix(q.Data, promptmenu.Prefix) {
+			// An edit or callback receipt must not block polling for other chats.
+			select {
+			case incognitoSlots <- struct{}{}:
+				workers.Go(func() {
+					defer func() { <-incognitoSlots }()
+					handleIncognitoCallback(intake, b, storage, q, userID, allowedChats, logger)
+				})
+			default:
+				logger.Warn("Telegram incognito callback limit reached")
+			}
 			return
 		}
 		m := q.Message.Message
@@ -914,6 +939,14 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			if ctx.Err() != nil {
 				return
 			}
+			if item.command != commandNew && scopedHistory != nil {
+				if err := scopedHistory.AwaitPromptSelection(ctx, k); err != nil {
+					if ctx.Err() != nil && conversation.IsShutdown(ctx) {
+						selected = item
+					}
+					return
+				}
+			}
 			item = queue.foldCompact(item, active)
 			logTelegramItem(ctx, k, item, "dispatch", "dequeued")
 			if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
@@ -927,7 +960,11 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				tickers.display.noteMessage(item.messageID)
 			}
 			if item.command != "" {
-				if serveContextCommand(ctx, b, k, session, item.command, logger) {
+				var selector incognitoReset
+				if item.incognito {
+					selector = incognitoReset{history: scopedHistory, receipt: item.pendingID}
+				}
+				if serveContextCommand(ctx, b, k, session, item.command, logger, selector) {
 					closed := active
 					active = nil
 					if tickers != nil {

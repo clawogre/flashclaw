@@ -26,6 +26,7 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
+	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -89,7 +90,18 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 				}
 				in.pendingNative = string(snapshot)
 			}
-			return q.submit(ctx, in)
+			err := q.submit(ctx, in)
+			if !errors.Is(err, errIncognitoResetNotSaved) || b.notice == nil {
+				return err
+			}
+			if authErr := b.authorizeIdentity(ctx, feishuIdentity(scopeFor(b.cfg, in))); authErr != nil {
+				return err
+			}
+			// The original message was rejected before dispatch. Acknowledge the
+			// platform event only after giving the user a concrete recovery path.
+			request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+			defer cancel()
+			return b.notice(request, in, plainPost(promptmenu.AdmissionRejected))
 		}
 		if notice.id != "" && b.notices != nil {
 			b.notices.submit(notice)
@@ -172,6 +184,19 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return
 	}
 	defer release()
+	if in.command == "" || in.command == chatcommands.Compact {
+		if outcome = b.scoped.History.AwaitPromptSelection(ctx, key); outcome != nil {
+			if restart == nil && conversation.IsShutdown(ctx) {
+				// No model turn has started. The journal owns durable inputs;
+				// only report non-durable inputs as dropped at shutdown.
+				completed = true
+				if queueTurn.recovery != nil {
+					queueTurn.recovery.dropped = appendFeishuDropped(queueTurn.recovery.dropped, in)
+				}
+			}
+			return
+		}
+	}
 	if in.command != "" {
 		outcome = b.serveCommand(ctx, in, key, session)
 		return
@@ -998,7 +1023,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
-	handler.OnP2CardActionTrigger(b.menus.callback(q, b.questions))
+	handler.OnP2CardActionTrigger(b.cardCallback(q))
 	registerIgnoredNotifications(handler, logger)
 	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
 		larkws.WithLogger(callbackSDKLogger{logger: logger}), larkws.WithEventHandler(handler),

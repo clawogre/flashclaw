@@ -95,6 +95,10 @@ func (s *Store) Compact(ctx context.Context, scope Scope, epochID, stable, cover
 
 // Reset archives the active context and invalidates work from the previous generation.
 func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
+	return s.reset(ctx, scope, now, nil)
+}
+
+func (s *Store) reset(ctx context.Context, scope Scope, now time.Time, incognito *db.StartIncognitoParams) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
@@ -104,6 +108,24 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 	stage := "begin_transaction"
 	err := s.write(ctx, func(q *db.Queries) error {
 		var err error
+		if incognito != nil && incognito.RequestID != 0 {
+			stage = "check_incognito_receipt"
+			_, err := q.PendingIncognitoReset(ctx, db.PendingIncognitoResetParams{ConversationID: scope.id, ID: incognito.RequestID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConflict // A newer reset invalidated this request.
+			}
+			if err != nil {
+				return err
+			}
+			previous, err := q.GetIncognito(ctx, scope.id)
+			if err == nil && previous.RequestID == incognito.RequestID {
+				stage = "incognito_already_reset"
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		stage = "finish_running_turn"
 		if finishedTurn, err = finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
@@ -125,6 +147,15 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 		clearedSession = previousSession.Valid
 		if generation, err = q.ResetConversation(ctx, scope.id); err != nil {
 			return err
+		}
+		stage = "reset_incognito"
+		if err := q.ClearIncognito(ctx, scope.id); err != nil {
+			return err
+		}
+		if incognito != nil {
+			if err := q.StartIncognito(ctx, *incognito); err != nil {
+				return err
+			}
 		}
 		stage = "delete_tickers"
 		if tickers, err = q.DeleteConversationTickers(ctx, scope.id); err != nil {
@@ -152,6 +183,9 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 		stage = "commit"
 		return nil
 	})
+	if err == nil && stage == "incognito_already_reset" {
+		return nil
+	}
 	fields := []zap.Field{zap.Int64("conversation_id", scope.id)}
 	if err != nil {
 		outcome := "failed"

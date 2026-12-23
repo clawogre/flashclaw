@@ -14,6 +14,7 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/promptmenu"
 )
 
 type incoming struct {
@@ -24,6 +25,7 @@ type incoming struct {
 	extended            *extendedInbound
 	sticker             bool
 	command             chatcommands.Name
+	incognito           bool
 	menu                *menuClick
 	chat                string
 	id                  string
@@ -211,7 +213,8 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
 	}
-	in.command, _ = chatcommands.Parse(commandText)
+	command, args := chatcommands.Parse(commandText)
+	in.command, in.incognito = command, promptmenu.Requested(command, args)
 	if in.command == "" {
 		// Feishu bot mentions are structured. Do not expose diagnostic text from
 		// a handwritten /debug@... invocation to the model or a pending question.

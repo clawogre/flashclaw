@@ -22,11 +22,14 @@ type Channels struct {
 	store            *Store
 	roots            MediaRoots
 	runTickerCommand conversation.TickerCommandRunner
+	workspaceDir     string
+	incognitoBase    func(channel string) string
 
 	mu              sync.Mutex
 	recovered       map[Scope]bool
 	connections     map[string]connectionGrant
 	connectionReady chan struct{}
+	promptChanged   chan struct{}
 	memoryPlatforms int
 	excludeMemory   bool
 }
@@ -38,7 +41,7 @@ func WithTickerCommandRunner(run conversation.TickerCommandRunner) ChannelOption
 }
 
 func NewChannels(store *Store, roots MediaRoots, options ...ChannelOption) *Channels {
-	c := &Channels{store: store, roots: roots, recovered: make(map[Scope]bool)}
+	c := &Channels{store: store, roots: roots, recovered: make(map[Scope]bool), promptChanged: make(chan struct{})}
 	for _, option := range options {
 		option(c)
 	}
@@ -81,6 +84,8 @@ func (c *Channels) BindExisting(ctx context.Context, identity Identity, key conv
 
 func (c *Channels) openSession(ctx context.Context, history *TextHistory, key conversation.Key, model conversation.Model) (*ChannelSession, error) {
 	history.runTickerCommand = c.runTickerCommand
+	history.workspaceDir, history.incognitoBase = c.workspaceDir, c.incognitoBase
+	history.promptChanged = c.promptSelectionSignal
 	if key == (conversation.Key{}) {
 		// Feishu needs a local engine key only. Authorization uses native IDs.
 		id := history.scope.ID()

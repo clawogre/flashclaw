@@ -13,6 +13,7 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite"
 )
 
 type contextCommand = chatcommands.Name
@@ -29,7 +30,7 @@ const (
 
 var contextCommands = []models.BotCommand{
 	{Command: string(commandCompact), Description: "压缩当前对话上下文"},
-	{Command: string(commandNew), Description: "在此话题开启新对话"},
+	{Command: string(commandNew), Description: "在此话题开启新对话（加「无痕」进入无痕模式）"},
 	{Command: string(commandTicker), Description: "列出此话题的定时器"},
 	{Command: string(commandModel), Description: "选择此话题的对话模型"},
 	{Command: string(commandProviders), Description: "查看供应商套餐和用量"},
@@ -39,6 +40,11 @@ var contextCommands = []models.BotCommand{
 // that may later enter the conversation. The second result says to ignore a
 // known command explicitly addressed to another bot (or a quoted /debug).
 func telegramCommand(m *models.Message, me *models.BotFullInfo) (contextCommand, bool) {
+	command, _, ignored := telegramCommandArgs(m, me)
+	return command, ignored
+}
+
+func telegramCommandArgs(m *models.Message, me *models.BotFullInfo) (contextCommand, string, bool) {
 	isSelf := func(username string) bool {
 		return username != "" && me != nil && (strings.EqualFold(username, me.Username) ||
 			slices.ContainsFunc(me.ActiveUsernames, func(alias string) bool { return strings.EqualFold(username, alias) }))
@@ -60,30 +66,30 @@ func telegramCommand(m *models.Message, me *models.BotFullInfo) (contextCommand,
 				return true
 			}
 		}) {
-			return "", false
+			return "", "", false
 		}
 		text = name + " " + rest
 	}
-	command, _ := chatcommands.Parse(text)
+	command, args := chatcommands.Parse(text)
 	if command == "" {
-		return "", false
+		return "", "", false
 	}
 	if hasAddress && !isSelf(addressed) {
-		return "", true
+		return "", "", true
 	}
 	if m.ForwardOrigin != nil || m.IsAutomaticForward || m.ViaBot != nil || m.SenderBusinessBot != nil || m.IsFromOffline {
-		return "", command == commandDebug
+		return "", "", command == commandDebug
 	}
-	// Only the command token matters; formatting of ignored arguments is fine.
+	// Exclude linked or artifact-wrapped command tokens; arguments are plain text.
 	start := utf16Units(m.Text[:strings.Index(m.Text, token)])
 	end := start + utf16Units(token)
 	if slices.ContainsFunc(m.Entities, func(e models.MessageEntity) bool {
 		return (e.Type == models.MessageEntityTypeTextLink || isArtifactReference(e)) &&
 			e.Offset < end && e.Offset+e.Length > start
 	}) {
-		return "", command == commandDebug
+		return "", "", command == commandDebug
 	}
-	return command, false
+	return command, args, false
 }
 
 func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, logger *zap.Logger) {
@@ -103,8 +109,13 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 	}
 }
 
+type incognitoReset struct {
+	history *sqlite.TextHistory
+	receipt int64
+}
+
 // serveContextCommand reports whether the current conversation was reset.
-func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) bool {
+func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger, incognito ...incognitoReset) bool {
 	turnID := generatedid.New(generatedid.Turn)
 	queue := debugInbox(ctx)
 	var messageID int
@@ -124,15 +135,32 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 	switch command {
 	case commandNew:
 		queue.debugPhase(debugStore)
+		reset := session.Reset
+		if len(incognito) != 0 && incognito[0].history != nil {
+			reset = func(ctx context.Context) error {
+				return incognito[0].history.ResetIncognito(ctx, k, incognito[0].receipt)
+			}
+		}
 		if shells := backgroundShellsIn(ctx); shells != nil {
-			err = shells.ResetTopic(ctx, k, session.Reset)
+			err = shells.ResetTopic(ctx, k, reset)
 		} else {
-			err = session.Reset(ctx)
+			err = reset(ctx)
 		}
 		if err == nil {
 			queue.clearDebugTool()
 		}
 		notice = "本会话已重置。"
+		if err == nil && len(incognito) != 0 && incognito[0].history != nil {
+			menu, menuErr := incognito[0].history.IncognitoMenu(ctx, k)
+			if menuErr == nil {
+				menuErr = sendIncognitoMenu(ctx, b, k, menu)
+			}
+			if menuErr != nil {
+				err = menuErr
+				deliverTurn(ctx, b, k, "context_command", finalReply{text: "无痕会话已创建，但选择卡发送失败。请重发 /new 无痕。"}, nil, turnID, turnLogger)
+			}
+			return true
+		}
 	case commandCompact:
 		progress := startTurnProgress(ctx, b, k)
 		var result conversation.CompactionResult

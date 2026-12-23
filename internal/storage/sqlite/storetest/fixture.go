@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,4 +49,21 @@ func Bind(t testing.TB, channels *sqlite.Channels, identity sqlite.Identity, key
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, session.Close()) })
 	return session
+}
+
+// RejectIncognitoResetWrites injects deterministic SQLite failures just for
+// reset receipts. Call the returned function to restore writes in the same DB.
+func RejectIncognitoResetWrites(t testing.TB, dir string) func() {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, sqlite.Filename))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_incognito_reset BEFORE INSERT ON pending_inputs
+		WHEN NEW.incognito_reset=1 BEGIN SELECT RAISE(ABORT, 'test reset write failure'); END`)
+	require.NoError(t, err)
+	return func() {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), `DROP TRIGGER reject_incognito_reset`)
+		require.NoError(t, err)
+	}
 }

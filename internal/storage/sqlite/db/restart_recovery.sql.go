@@ -33,6 +33,15 @@ func (q *Queries) ClaimRestartRecovery(ctx context.Context, conversationID int64
 	return i, err
 }
 
+const clearRestartRecovery = `-- name: ClearRestartRecovery :exec
+DELETE FROM restart_recovery WHERE conversation_id=?
+`
+
+func (q *Queries) ClearRestartRecovery(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, clearRestartRecovery, conversationID)
+	return err
+}
+
 const findRestartOrigin = `-- name: FindRestartOrigin :one
 SELECT c.generation
 FROM turns t
@@ -167,7 +176,10 @@ func (q *Queries) RecordRestartProgress(ctx context.Context, arg RecordRestartPr
 
 const saveRestartRecovery = `-- name: SaveRestartRecovery :exec
 INSERT INTO restart_recovery (conversation_id, message_id, displayed_text, interrupted_turn_row_id, interrupted_generation)
-VALUES (?, ?, ?, ?, ?)
+SELECT ?1, ?2, ?3,
+       ?4, ?5
+WHERE NOT EXISTS (SELECT 1 FROM pending_inputs p WHERE p.conversation_id=?1
+                  AND p.incognito_reset=1 AND p.payload IS NOT NULL)
 ON CONFLICT (conversation_id) DO UPDATE SET
     message_id = CASE WHEN excluded.message_id <> '' THEN excluded.message_id ELSE restart_recovery.message_id END,
     displayed_text = CASE WHEN excluded.message_id <> '' THEN excluded.displayed_text ELSE restart_recovery.displayed_text END,

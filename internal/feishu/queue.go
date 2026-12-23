@@ -28,6 +28,7 @@ const (
 )
 
 var errBusy = errors.New("the Feishu message queue is full")
+var errIncognitoResetNotSaved = errors.New("incognito reset was not saved")
 
 // queuedTurnContext carries lane ownership and recovery state for the turn.
 type queuedTurnContext struct {
@@ -81,20 +82,21 @@ type lane struct {
 }
 
 type inbox struct {
-	downloads    map[feishuScope]*inboundfiles.Scope
-	fetchFile    func(context.Context, feishuScope, incoming, int) (string, error)
-	journal      func(feishuScope) sqlite.PendingInbox
-	restoreReady <-chan struct{}
-	cfg          config.Feishu
-	ctx          context.Context
-	cancel       context.CancelFunc
-	handle       func(context.Context, incoming)
-	control      func(context.Context, incoming)
-	controls     map[feishuScope][]incoming
-	questions    *questions
-	debug        func(context.Context, incoming, debugSnapshot)
-	recent       map[feishuScope]laneDebug
-	debugging    map[feishuScope]bool
+	downloads        map[feishuScope]*inboundfiles.Scope
+	fetchFile        func(context.Context, feishuScope, incoming, int) (string, error)
+	journal          func(feishuScope) sqlite.PendingInbox
+	resetStoreFailed map[feishuScope]bool
+	restoreReady     <-chan struct{}
+	cfg              config.Feishu
+	ctx              context.Context
+	cancel           context.CancelFunc
+	handle           func(context.Context, incoming)
+	control          func(context.Context, incoming)
+	controls         map[feishuScope][]incoming
+	questions        *questions
+	debug            func(context.Context, incoming, debugSnapshot)
+	recent           map[feishuScope]laneDebug
+	debugging        map[feishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, feishuMapping)
@@ -193,9 +195,32 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	l := q.lanes[scope]
 	reset := in.command == chatcommands.New && (in.privateAuthorized || in.group) && (bot{cfg: q.cfg}).authorizes(scope)
 	if reset && q.journal != nil && (l != nil || !q.full(l)) {
-		if err := q.journal(scope).Clear(ctx); err != nil {
+		journal := q.journal(scope)
+		if in.incognito {
+			id, err := journal.SaveIncognitoReset(ctx, in.id, []byte(in.pendingNative))
+			if err != nil {
+				if q.resetStoreFailed == nil {
+					q.resetStoreFailed = make(map[feishuScope]bool)
+				}
+				q.resetStoreFailed[scope] = true
+				event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "incognito_reset_not_saved"))
+				return errors.Join(errIncognitoResetNotSaved, err)
+			}
+			if id == 0 {
+				return nil
+			}
+			in.pendingID, in.pendingNative = id, ""
+		} else if err := journal.Clear(ctx); err != nil {
+			if q.resetStoreFailed[scope] {
+				return errors.Join(errIncognitoResetNotSaved, err)
+			}
 			return err
 		}
+		delete(q.resetStoreFailed, scope)
+	}
+	if q.resetStoreFailed[scope] {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "incognito_reset_not_saved"))
+		return errIncognitoResetNotSaved
 	}
 	if reset && l != nil {
 		l.generation++

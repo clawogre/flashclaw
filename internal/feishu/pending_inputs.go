@@ -18,7 +18,7 @@ type pendingText struct {
 }
 
 func journaledInput(in incoming, evt *larkim.P2MessageReceiveV1) bool {
-	return (in.followUpText() || in.asyncFile() || in.image && !in.hasPostFiles() && in.postNotice == "") && evt != nil && evt.Event != nil && evt.Event.Message != nil
+	return (in.incognito || in.followUpText() || in.asyncFile() || in.image && !in.hasPostFiles() && in.postNotice == "") && evt != nil && evt.Event != nil && evt.Event.Message != nil
 }
 
 // Retain only the authenticated routing fields and native message data, never
@@ -34,7 +34,7 @@ func restorePendingInput(cfg config.Feishu, scope feishuScope, row sqlite.Pendin
 	}
 	evt := &larkim.P2MessageReceiveV1{EventV2Base: &larkevent.EventV2Base{Schema: "2.0", Header: &larkevent.EventHeader{EventID: saved.EventID, AppID: saved.AppID, EventType: "im.message.receive_v1"}}, Event: saved.Data}
 	in, _ := classifyMessage(cfg, evt)
-	if in.id == "" || in.id != row.NativeKey || !journaledInput(in, evt) || scopeFor(cfg, in) != scope {
+	if in.id == "" || in.id != row.NativeKey || !journaledInput(in, evt) || in.incognito != row.IncognitoReset || scopeFor(cfg, in) != scope {
 		return incoming{}, false
 	}
 	in.pendingID = row.ID
