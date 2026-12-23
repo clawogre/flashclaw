@@ -57,7 +57,7 @@ tracing:
 - Langfuse Input 使用实际发出的 JSON，包含系统提示、工作区记忆、历史、图像 data URL、模型设置、工具定义、参数及结果。Langfuse 在接收时将 Input 内嵌的图像转换为媒体引用。开启原始正文采集时，同一条 Generation 的 `raw_request_gzip_base64` 元数据保存完整 POST 正文，先用 gzip 压缩，再用标准 Base64 编码。
 - Codex SSE 的 Output 是结构化 Responses JSON。助手文本和函数调用保留在 `output` 中，未包含在完整条目中的已解析增量可出现在 `streamed_parts` 中。其他响应的 Output 保留模型解析器读取的文本，包括 JSON 的原始空白和非 200 正文。其他路径的空响应记录为空字符串。未取得 HTTP 响应时缺少 Output。
 - 开启原始正文采集时，同一条 Generation 的 `raw_response_gzip_base64` 以 gzip 和标准 Base64 逐字节保存实际读取的 Codex SSE、无法按 UTF-8 表示的响应以及可能被改写为媒体引用的图像响应。非 UTF-8 响应的 Output 会说明原因，并在原始字段可用时指向该字段。读取失败或解析器在确认读完正文之前返回时，Generation 附带 `output_loss`（`read_error` 或 `body_not_fully_read`）。SSE 在终止事件后仍可能有未读取的字节，追踪沿用模型解析器的退出时机。
-- GitHub Copilot 推理沿用追踪的启用设置。请求正文超过采集大小上限时省略 Input 和原始请求正文，并标记 `input_loss=size_limit`。无法确认正文可安全采集时标记 `input_loss=credential_safety`。Output 仅在能安全采集时保存经过验证且有大小上限的回复文本预览。原始 SSE 始终省略并标记 `output_loss=untrusted_sse_wire`，上游 HTTP 错误正文也会省略。
+- GitHub Copilot 推理沿用追踪的启用设置。请求正文超过采集大小上限时省略 Input 和原始请求正文，并标记 `input_loss=size_limit`。范围内的请求正文按原文采集，不包含认证头。Output 仅在能安全采集时保存经过验证且有大小上限的回复文本预览。原始 SSE 始终省略并标记 `output_loss=untrusted_sse_wire`，上游 HTTP 错误正文也会省略。
 - 每次尝试记录模型、实际发送的设置、上游 token 用量、HTTP 状态、失败阶段和耗时。缓存和推理 token 采用互斥的用量计数。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及生成内容开始的时间。
 - 启用追踪时，每次创建回合根 span，服务日志立即写一条 INFO `Turn trace started`。按 `turn_id` 查这条日志，即可复制同一行的 `trace_id` 到追踪面板查询。它表示 ID 已分配，不表示远端已收到；同一回合的模型请求和工具执行不重复记录。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
@@ -91,7 +91,7 @@ find '/tmp/flashclaw-traces/<实例标识>' -type f -name 'trn_example.*.jsonl'
 | `generation.end` | 发起的每一次推理完成后写入，包括 HTTP 失败、网络失败、重试和工具续轮。有数据时记录父 span、尝试序号、后端、模型、耗时、HTTP 状态、用量、输入输出和固定错误标记。请求前被拒绝的尝试仍可出现在 Langfuse，因此本地尝试序号可能有间隔。 |
 | `turn.end` | 记录根 span、总耗时、最终状态及可用的历史写入状态。每个历史操作保留最近一次状态，例如 `history.tool_result` 中的 `saved` 或 `failed`。 |
 
-模型采集允许的 JSON 对象和数组直接写入本地 JSONL，其余 UTF-8 正文写为字符串。未取得响应时省略 `output`。`input_loss` 和 `output_loss` 说明内容为何缺失或不完整。采集字段超限时仍可保留该次请求的诊断行，正文按采集限制省略。开启 `capture_raw_bodies` 后，本地原始字段使用与 Langfuse 相同的编码、字段限额及后端限制。Gemini 仍省略带不透明状态的请求和响应正文。GitHub Copilot 仍仅保留通过安全检查的请求和允许的响应预览。
+模型采集允许的 JSON 对象和数组直接写入本地 JSONL，其余 UTF-8 正文写为字符串。未取得响应时省略 `output`。`input_loss` 和 `output_loss` 说明内容为何缺失或不完整。采集字段超限时仍可保留该次请求的诊断行，正文按采集限制省略。开启 `capture_raw_bodies` 后，本地原始字段使用与 Langfuse 相同的编码、字段限额及后端限制。Gemini 仍省略带不透明状态的请求和响应正文。GitHub Copilot 保留采集范围内的请求正文和允许的响应预览。
 
 工具调用从对应请求的 `output` 查看。工具结果只有在发送给模型时才会出现在后续请求的 `input`。终止回合的工具结果不会额外写入文件，`history.tool_result` 仅表示历史写入状态。
 

@@ -223,13 +223,11 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, "github-copilot", operation, name, nil)
 	// Leave room for the wire encoding without dropping the whole span on
-	// oversized input. Inspect decoded strings before supplying trace content.
+	// oversized input. Capture only the request body, never its headers.
 	if generation != nil {
 		switch {
 		case len(body) > tracing.PayloadLimit/2:
 			generation.OmitRequest("size_limit")
-		case !safeCopilotTraceJSON(body, c.token):
-			generation.OmitRequest("credential_safety")
 		default:
 			generation.CaptureRequest(body)
 		}
@@ -343,11 +341,6 @@ func copilotValueContains(value any, token string, rejectEscapes bool) bool {
 		}
 	}
 	return false
-}
-
-func safeCopilotTraceJSON(raw []byte, token string) bool {
-	var value any
-	return !bytes.Contains(raw, []byte(token)) && jsonv2.Unmarshal(raw, &value) == nil && !copilotValueContains(value, token, true)
 }
 
 // Consume only completed output. Partial calls must never reach the tool loop.
