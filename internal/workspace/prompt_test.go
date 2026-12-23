@@ -40,10 +40,15 @@ func TestChannelPromptsAppendSharedRulesAndOnlyTheirSupplement(t *testing.T) {
 		{"Feishu", FeishuPrompt, "FLASHCLAW_FEISHU.md", "FLASHCLAW_TELEGRAM.md", "单个原件不得超过 30 MB", "最多 1024 个 UTF-16 代码单元"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shared := readBundledPrompt(t, "FLASHCLAW.md")
+			shared := readBundledPrompt(t, "FLASHCLAW.md.tmpl")
+			start := strings.Index(shared, "\n\n## 用户请求与授权")
+			require.Positive(t, start)
+			shared = "# FlashClaw 通用说明" + shared[start:]
 			channel := readBundledPrompt(t, tc.file)
 			other := readBundledPrompt(t, tc.otherFile)
-			got := tc.assemble(prompt)
+			base, err := WithSharedPrompt(prompt, Layout{}, "")
+			require.NoError(t, err)
+			got := tc.assemble(base)
 			require.Equal(t, markdown+"\n\n"+shared+"\n"+channel, got)
 			_, rules, ok := strings.Cut(got, markdown+"\n\n")
 			require.True(t, ok)
@@ -62,6 +67,31 @@ func TestChannelPromptsAppendSharedRulesAndOnlyTheirSupplement(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, markdown, string(data), "workspace prompt file changed")
+}
+
+func TestSharedPromptPathsAndIncognitoSupplements(t *testing.T) {
+	const base = "fixture {{ .DataDir }}"
+	for _, tc := range []struct{ data, source string }{
+		{}, {data: "/runtime data"}, {source: "/installed/source"}, {data: "/runtime data", source: "/installed/source"},
+	} {
+		got, err := WithSharedPrompt(base, Layout{DataDir: tc.data}, tc.source)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(got, base+"\n\n# FlashClaw 通用说明"))
+		assert.Equal(t, tc.data != "" || tc.source != "", strings.Contains(got, "## 运行环境"))
+		if tc.data == "" {
+			assert.NotContains(t, got, "The private data directory is")
+		} else {
+			assert.Contains(t, got, `The private data directory is "/runtime data"`)
+			assert.Contains(t, got, `"/runtime data/skills"`)
+		}
+		if tc.source == "" {
+			assert.NotContains(t, got, "The source snapshot for this running FlashClaw build")
+		} else {
+			assert.Contains(t, got, "FlashClaw build is at /installed/source/.")
+		}
+	}
+	assert.Equal(t, telegramPromptSource, IncognitoChannelPrompt("telegram"))
+	assert.Empty(t, IncognitoChannelPrompt("feishu"))
 }
 
 func readBundledPrompt(t *testing.T, name string) string {

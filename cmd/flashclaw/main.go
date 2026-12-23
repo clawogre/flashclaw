@@ -147,7 +147,10 @@ func dispatchWithDefaultDataDir(ctx context.Context, logger *zap.Logger, args []
 	}
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	commit := buildCommit()
-	prompt += layout.DataInstructions() + installedSourceInstructions("/usr/share/flashclaw", commit)
+	prompt, err = workspace.WithSharedPrompt(prompt, layout, installedSourceDir("/usr/share/flashclaw", commit))
+	if err != nil {
+		return err
+	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", commit))
 	return run(ctx, logger, cfg, prompt, registry, layout, recorder)
 }
@@ -251,13 +254,7 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	defer imageRoot.Close()
 	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root},
 		sqlite.WithTickerCommandRunner(tools.TickerCommandRunner(layout.WorkDir)),
-		sqlite.WithIncognitoPrompts(layout.WorkDir, func(channel string) string {
-			base := layout.DataInstructions() + installedSourceInstructions("/usr/share/flashclaw", buildCommit())
-			if channel == "feishu" {
-				return workspace.FeishuPrompt(base)
-			}
-			return workspace.TelegramPrompt(base)
-		}))
+		sqlite.WithIncognitoPrompts(layout.WorkDir, workspace.IncognitoChannelPrompt))
 	remote, err := viking.New(cfg.OpenViking.BaseURL, cfg.OpenViking.APIKey)
 	if err != nil {
 		return err

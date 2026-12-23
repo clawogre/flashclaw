@@ -56,12 +56,3 @@ func (l Layout) ConfigPath(name string) string {
 	}
 	return filepath.Join(l.WorkDir, name)
 }
-
-// DataInstructions tell skills where to put their runtime data; skill code is
-// still discovered and loaded exclusively from workspace/skills.
-func (l Layout) DataInstructions() string {
-	if l.DataDir == "" {
-		return ""
-	}
-	return fmt.Sprintf("\n\nThe private data directory is %q. For a skill's runtime state, cache or temporary files, use its own subdirectory under %q. Keep skill code and definitions under workspace/skills/.", l.DataDir, filepath.Join(l.DataDir, "skills"))
-}

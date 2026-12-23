@@ -22,7 +22,7 @@ func buildCommit() string {
 }
 
 // Only advertise the package snapshot when it matches this running binary.
-func installedSourceInstructions(dir, commit string) string {
+func installedSourceDir(dir, commit string) string {
 	if commit == "unknown" || commit == "" {
 		return ""
 	}
@@ -33,5 +33,5 @@ func installedSourceInstructions(dir, commit string) string {
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
 		return ""
 	}
-	return "\n\nThe source snapshot for this running FlashClaw build is at " + source + "/. Read files there on demand when investigating FlashClaw itself; this is package-managed, not your workspace."
+	return source
 }

@@ -106,6 +106,9 @@ func (h *TextHistory) SessionPrompt(ctx context.Context, key conversation.Key) (
 	if prompt.String == "" {
 		return base, true, nil
 	}
+	if base == "" {
+		return prompt.String, true, nil
+	}
 	return prompt.String + "\n\n" + base, true, nil
 }
 

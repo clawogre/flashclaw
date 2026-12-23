@@ -1,4 +1,16 @@
 # FlashClaw 通用说明
+{{- if or .DataDir .SourceDir }}
+
+## 运行环境
+{{- if .DataDir }}
+
+The private data directory is {{ printf "%q" .DataDir }}. For a skill's runtime state, cache or temporary files, use its own subdirectory under {{ printf "%q" .SkillDataDir }}. Keep skill code and definitions under workspace/skills/.
+{{- end }}
+{{- if .SourceDir }}
+
+The source snapshot for this running FlashClaw build is at {{ .SourceDir }}/. Read files there on demand when investigating FlashClaw itself; this is package-managed, not your workspace.
+{{- end }}
+{{- end }}
 
 ## 用户请求与授权
 
