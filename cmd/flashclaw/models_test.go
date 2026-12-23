@@ -387,7 +387,7 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Nil(t, r.Body)
 			assert.Len(t, r.URL.Query(), 1)
-			assert.Equal(t, "0.177.4", r.URL.Query().Get("client_version"))
+			assert.Equal(t, "0.180.0", r.URL.Query().Get("client_version"))
 			_, _ = io.WriteString(w, `{"models":[{"slug":"shared","supports_chat":true,"supported_reasoning_levels":[{"effort":"none"},{"effort":"ultra"}]},{"slug":"other","supported_reasoning_levels":[]},{"slug":"hidden","supports_chat":false}]}`)
 		case "/backend-api/wham/usage":
 			assert.Equal(t, http.MethodGet, r.Method)
