@@ -550,16 +550,6 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				})}
 				provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "fixture-key", "fixture prompt", client)
 				require.NoError(t, err)
-				const guardKey = "fixture_gemini_local_guard"
-				gemini, err := model.NewGemini(guardKey, &http.Client{Transport: skillTransport(func(*http.Request) (*http.Response, error) {
-					t.Error("Gemini pre-dispatch guard sent a request")
-					return nil, errors.New("unexpected inference")
-				})})
-				require.NoError(t, err)
-				// Gemini rejects its synthetic key in the fully encoded body before
-				// dispatch. This simulates stopping between preparation and the gate.
-				beforeDispatch, err := gemini.NewModel("gemini-fixture", guardKey)
-				require.NoError(t, err)
 				api := lark.NewClient("cli_tickerreopen", "synthetic",
 					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
@@ -598,14 +588,23 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 					q, closeInbox := b.startInbox(clock)
 					return q, func() { closeInbox(); stop() }
 				}
+				beforeDispatch := errors.New("fixture stopped before dispatch")
 				_, closeFirst := start(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
-					answer, err := beforeDispatch.Complete(ctx, messages)
-					interrupted = err
-					return answer, err
+					// Prepare the real timer batch, then stop without calling the dispatch gate.
+					encode := func() ([]byte, error) { return json.Marshal(messages) }
+					_, interrupted = conversation.PrepareModelRequestWithMessages(ctx, func() int { return 1 << 20 }, func(batch []conversation.Message) error {
+						assert.Equal(t, []conversation.Message{{Role: "user", Content: original}}, batch)
+						messages = append(messages, batch...)
+						return nil
+					}, encode, encode)
+					if interrupted == nil {
+						interrupted = beforeDispatch
+					}
+					return "", interrupted
 				}))
 				synctest.Wait()
 				closeFirst()
-				require.ErrorContains(t, interrupted, "Gemini request contains credential data")
+				require.ErrorIs(t, interrupted, beforeDispatch)
 				assert.Zero(t, requests)
 				assert.Zero(t, posts)
 				assert.Equal(t, original, batch())

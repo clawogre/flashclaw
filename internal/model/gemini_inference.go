@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -165,7 +166,6 @@ var (
 	errGeminiStream          = errors.New("invalid or incomplete Gemini stream")
 	errGeminiMalformedFrame  = fmt.Errorf("%w: malformed JSON frame", errGeminiStream)
 	errGeminiProviderFrame   = fmt.Errorf("%w: provider error frame", errGeminiStream)
-	errGeminiRejectedFrame   = fmt.Errorf("%w: rejected frame", errGeminiStream)
 	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
 )
 
@@ -187,19 +187,12 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 			reason = "malformed_frame"
 		case errors.Is(err, errGeminiProviderFrame):
 			reason = "provider_error_frame"
-		case errors.Is(err, errGeminiRejectedFrame):
-			reason = "rejected_frame"
 		case errors.Is(err, errGeminiStream):
 			reason = "invalid_stream"
 		}
 		attempt.Finish(phase, reason, err)
 		generation.End(phase, "")
 	}()
-	// Do not echo the configured credential even if it entered session history.
-	if bytes.Contains(body, []byte(g.key)) {
-		generation.NotDispatched()
-		return choice, errors.New("Gemini request contains credential data")
-	}
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
 		generation.NotDispatched()
@@ -232,7 +225,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	if media != "text/event-stream" {
 		return choice, errGeminiStream
 	}
-	choice, err = g.readStream(resp.Body, name, generation,
+	choice, err = readGeminiStream(resp.Body, name, generation,
 		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt)
 	if requestCtx.Err() != nil {
 		return openAIChoice{}, requestCtx.Err()
@@ -290,7 +283,7 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
+func readGeminiStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
 	if !unbounded {
@@ -334,18 +327,13 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		generation.FirstEvent()
 		raw := data.Bytes()
 		var event geminiEvent
-		var decoded any
-		if jsonv2.Unmarshal(raw, &event) != nil || jsonv2.Unmarshal(raw, &decoded) != nil {
+		if !jsontext.Value(raw).IsValid() || jsonv2.Unmarshal(raw, &event) != nil {
 			attempt.StreamFrame(arrived, "malformed", len(raw))
 			return openAIChoice{}, errGeminiMalformedFrame
 		}
 		if len(event.Error) != 0 {
 			attempt.StreamFrame(arrived, "error", len(raw))
 			return openAIChoice{}, errGeminiProviderFrame
-		}
-		if copilotValueContains(decoded, g.key, false) {
-			attempt.StreamFrame(arrived, "rejected", len(raw))
-			return openAIChoice{}, errGeminiRejectedFrame
 		}
 		requiresSignature = requiresSignature || strings.HasPrefix(event.ModelVersion, "gemini-3")
 		if event.Usage != (geminiUsage{}) {
@@ -439,9 +427,6 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 	}
 	if requiresSignature && len(calls) > 0 && !firstSigned {
 		return openAIChoice{}, errInvalidOpenAIToolCall
-	}
-	if strings.Contains(text.String(), g.key) || strings.Contains(summary.String(), g.key) {
-		return openAIChoice{}, errGeminiStream
 	}
 	var choice openAIChoice
 	choice.publicSummary = summary.String()

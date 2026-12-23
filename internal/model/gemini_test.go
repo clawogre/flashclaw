@@ -51,6 +51,33 @@ func geminiFixtureTransport(t *testing.T, respond func(*http.Request) (*http.Res
 	return g
 }
 
+func TestGeminiPreservesRequestAndReplyContentMatchingAPIKey(t *testing.T) {
+	const input = "Request fixture: " + geminiFixtureKey
+	const output = "Reply fixture: " + geminiFixtureKey
+	requests := 0
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		requests++
+		defer r.Body.Close()
+		var request struct {
+			Contents []struct{ Parts []struct{ Text string } }
+		}
+		if assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) &&
+			assert.Len(t, request.Contents, 1) && assert.Len(t, request.Contents[0].Parts, 1) {
+			assert.Equal(t, input, request.Contents[0].Parts[0].Text)
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":%q}]},\"finishReason\":\"STOP\"}]}\n\n", output)
+		return w.Result(), nil
+	})
+	p, err := g.NewModel("gemini-2.5-flash", "")
+	require.NoError(t, err)
+	reply, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: input}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, requests)
+	assert.Equal(t, output, reply)
+}
+
 func TestGeminiCatalog(t *testing.T) {
 	var pages []string
 	var fail, loop bool
