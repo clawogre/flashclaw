@@ -869,10 +869,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			}
 			// Keep the previously consumed prefix as the log and trace limit.
 			// Subsequent reads are solely for the authorized error notice.
-			cause = providerLogDiagnostic(cause, string(b), nil, maxResponseBytes)
+			logError := providerLogDiagnostic(cause, string(b), nil, maxResponseBytes)
 			limit := providerOriginalLimit(ctx)
 			if resp.ContentLength > int64(limit) {
-				return &providerFailure{cause: cause, state: ProviderOriginalExceedsDeliveryLimit}
+				return &providerFailure{cause: logError, local: cause, state: ProviderOriginalExceedsDeliveryLimit}
 			}
 			timer := time.AfterFunc(providerOriginalTimeout, func() { cancel(context.DeadlineExceeded) })
 			defer timer.Stop()
@@ -883,12 +883,12 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			original.Write(b)
 			_, err := io.Copy(&original, io.LimitReader(rawBody, int64(limit+1-len(b))))
 			if original.Len() > limit {
-				return &providerFailure{cause: cause, state: ProviderOriginalExceedsDeliveryLimit}
+				return &providerFailure{cause: logError, local: cause, state: ProviderOriginalExceedsDeliveryLimit}
 			}
 			if err == nil && resp.ContentLength > int64(original.Len()) {
 				err = io.ErrUnexpectedEOF
 			}
-			return withProviderOriginal(cause, original.String(), err, limit)
+			return withProviderOriginal(logError, cause, original.String(), err, limit)
 		}
 		if readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {

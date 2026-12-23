@@ -48,7 +48,10 @@ func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, re
 	require.NotEmpty(t, diagnostic, "failure diagnostic")
 	_, err := time.Parse(time.RFC3339, timestamp)
 	require.NoError(t, err, "failure time")
-	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n\n本地诊断：\n" + diagnostic +
+	if detail != "" {
+		detail = "\n" + detail
+	}
+	return "⚠️ FlashClaw 未完成本轮" + detail + "\n\n本地错误：\n" + diagnostic +
 		"\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw："
 }
 
@@ -117,16 +120,9 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 		calls++
 		assert.Equal(t, "sendMessage", method, "method = %q, want sendMessage", method)
 		text := r.FormValue("text")
-		for _, want := range []string{
-			"与服务相同的系统用户和工作目录",
-			"在 flashclaw 的启动命令末尾加上 login，保留原有的 --workspace 和 --data-dir 参数。",
-			"未设置这两个参数时，可从服务的工作目录运行 flashclaw login。",
-			"docs/rpm.md 的「Codex 重新登录」",
-			"排障编号：" + turnID + " · " + reason,
-		} {
-			assert.Contains(t, text, want, "notice = %q, missing %q", text, want)
-		}
-		assert.Contains(t, text, privateDetail, "notice retained the wrapped application error")
+		assert.Contains(t, text, "本地错误：\n"+privateDetail+": "+codex.ErrLoginRequired.Error())
+		assert.Contains(t, text, "排障编号："+turnID+" · "+reason)
+		assert.NotContains(t, text, "docs/rpm.md")
 		assertFullNoticePre(t, r.FormValue("entities"), text)
 		telegramOK(w, models.Message{ID: 50})
 	})
@@ -228,7 +224,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				if _, err := time.Parse(time.RFC3339, timestamp); err != nil {
 					t.Errorf("timestamp has no RFC3339 timezone: %q", timestamp)
 				}
-				want := "⚠️ FlashClaw 未完成本轮\n处理超时。"
+				want := "⚠️ FlashClaw 未完成本轮"
 				if !tc.oversized {
 					want += "\n\n原始错误：\n" + source
 				}
@@ -398,7 +394,7 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 			out := <-outputs
 			text := out.form.Get("text")
 			assert.Equal(t, "sendMessage", out.method)
-			assert.Contains(t, text, "本地诊断：\n"+failure.Error())
+			assert.Contains(t, text, "本地错误：\n"+failure.Error())
 			assert.Contains(t, text, "排障编号："+turnID+" · "+reason)
 			assert.Contains(t, text, "FlashClaw：fixture-version")
 			assertFullNoticePre(t, out.form.Get("entities"), text)
@@ -481,7 +477,9 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 						receipt.Document = &models.Document{FileID: "fixture-file"}
 					case isNotice:
 						assertFullNoticePre(t, r.FormValue("entities"), text)
-						assert.NotContains(t, text, "model HTTP status 502")
+						if !tc.interrupted {
+							assert.NotContains(t, text, "model HTTP status 502")
+						}
 						switch {
 						case tc.interrupted:
 							assert.Contains(t, text, "未能取得完整原始错误（读取中断）")

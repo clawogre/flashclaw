@@ -198,7 +198,7 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	serveTurn(t.Context(), b, key, conversation.New(model, followUpWriteErrorStore{store}, key), queue,
 		incoming{messageID: 1, text: "original"}, zap.New(core), nil, nil)
 	assert.Equal(t, []string{"1"}, reactions)
-	if want := []string{loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable")}; !slices.Equal(messages, want) {
+	if want := []string{loggedTurnErrorNotice(t, logs, "", "history_unavailable")}; !slices.Equal(messages, want) {
 		t.Fatalf("displayed %q, want only a history error notice", messages)
 	}
 	_, archive := loadContextTestTurns(t, store, key)

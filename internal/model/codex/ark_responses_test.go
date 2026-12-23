@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
 
@@ -92,4 +93,56 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "fixture facts", got)
 	require.Equal(t, 4, round)
+}
+
+func TestArkResponsesPreservesFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, reason string
+	}{
+		{name: "unknown tool", reason: "tool_unavailable"},
+		{name: "stream failure", original: "  upstream failure\r\n原因 🧪  ", reason: "sse_response_failed"},
+		{name: "HTTP failure", original: "  {\"error\":{\"message\":\"fixture\"}}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewArkPlanModel("fixture-model", "", "", "fixture-plan-key")
+			require.NoError(t, err)
+			tool := new(countTool)
+			p.tools = tool
+			p.endpoint.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				w := httptest.NewRecorder()
+				switch tc.name {
+				case "unknown tool":
+					emitCompletion(w, functionCall("one", "unavailable_fixture", "{}"))
+				case "stream failure":
+					event, err := json.Marshal(map[string]any{"type": "response.failed", "response": map[string]any{
+						"error": map[string]string{"message": tc.original}, "encrypted_content": "opaque-fixture",
+					}})
+					require.NoError(t, err)
+					summaryTestEvents(w, string(event))
+				default:
+					w.WriteHeader(http.StatusBadGateway)
+					_, err := w.Write([]byte(tc.original))
+					require.NoError(t, err)
+				}
+				return w.Result(), nil
+			})
+			_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.Error(t, err)
+			require.Equal(t, tc.reason, ProtocolReason(err))
+			require.Zero(t, tool.invocations.Load())
+			if tc.reason != "" {
+				require.ErrorIs(t, err, ErrProtocol)
+				require.ErrorIs(t, err, ErrArkPlanProtocol)
+				require.NotContains(t, err.Error(), "Codex")
+			}
+			original, state := model.ProviderOriginal(err)
+			require.Equal(t, tc.original, original)
+			if tc.original != "" {
+				require.Equal(t, model.ProviderOriginalComplete, state)
+				require.NotContains(t, err.Error(), tc.original)
+			}
+			require.NotContains(t, err.Error(), "opaque-fixture")
+		})
+	}
 }

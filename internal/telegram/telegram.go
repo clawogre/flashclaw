@@ -1499,11 +1499,15 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	sendStarted := time.Now()
 	var notice string
 	if err != nil {
-		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
-		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
+		if deliveryKind == "answer" {
+			// Classification is log metadata, not a substitute for the error.
+			detail = ""
+		}
+		deliveryKind = "system_error"
+		_, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
 		version := turnprogress.BuildVersion(ctx)
-		notice := turnprogress.PlanModelTurnError(err, detail, diagnostic, timestamp, turnID, reason, version,
+		notice := turnprogress.PlanModelTurnError(err, detail, timestamp, turnID, reason, version,
 			turnProgressMaxUTF16*3, func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
 		err = sendTurnErrorDiagnostic(ctx, b, k, notice, turnID, turnLogger)
 	} else if reply.question != nil {

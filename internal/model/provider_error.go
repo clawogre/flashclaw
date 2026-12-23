@@ -129,6 +129,7 @@ const (
 
 type providerFailure struct {
 	cause    error
+	local    error
 	original string
 	state    ProviderOriginalState
 }
@@ -144,20 +145,52 @@ func ProviderOriginal(err error) (string, ProviderOriginalState) {
 	return "", ProviderOriginalUnknown
 }
 
+// ProviderLocalError gets the local error separately from any provider body or
+// stream envelope that was attached to the log diagnostic.
+func ProviderLocalError(err error) error {
+	if failure, ok := errors.AsType[*providerFailure](err); ok {
+		return failure.local
+	}
+	return err
+}
+
+// WrapProviderError adds local context without losing the separately carried
+// display text or exposing a log-only provider body as a local error.
+func WrapProviderError(err error, wrap func(error) error) error {
+	if failure, ok := err.(*providerFailure); ok {
+		wrapped := *failure
+		wrapped.cause = wrap(failure.cause)
+		wrapped.local = wrap(failure.local)
+		return &wrapped
+	}
+	return wrap(err)
+}
+
+// WithProviderStreamOriginal carries a decoded stream message, not the frame.
+// Valid UTF-8 control characters can be preserved in a TXT attachment.
+func WithProviderStreamOriginal(cause error, message string, limit int) error {
+	return withProviderOriginalText(cause, cause, message, nil, limit, utf8.ValidString)
+}
+
+// WithProviderOriginal carries exact text for display without changing logs.
+func WithProviderOriginal(cause error, body string, readErr error, limit int) error {
+	return withProviderOriginal(cause, cause, body, readErr, limit)
+}
+
 // WithProviderDiagnostic preserves the existing log diagnostic and the
 // classification, with the exact response carried separately for display.
 func WithProviderDiagnostic(cause error, body string, readErr error, limit int) error {
-	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), body, readErr, limit)
+	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), cause, body, readErr, limit)
 }
 
 // WithProviderEventDiagnostic uses only the decoded error message for display;
 // the event envelope retains its existing diagnostic behavior.
 func WithProviderEventDiagnostic(cause error, event, message string, limit int) error {
-	cause = providerLogDiagnostic(cause, event, nil, limit)
+	logError := providerLogDiagnostic(cause, event, nil, limit)
 	if len(event) > limit {
-		return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+		return &providerFailure{cause: logError, local: cause, state: ProviderOriginalTooLarge}
 	}
-	return withProviderOriginal(cause, message, nil, limit)
+	return withProviderOriginalText(logError, cause, message, nil, limit, utf8.ValidString)
 }
 
 func providerLogDiagnostic(cause error, body string, readErr error, limit int) error {
@@ -175,8 +208,12 @@ func providerLogDiagnostic(cause error, body string, readErr error, limit int) e
 	}
 }
 
-func withProviderOriginal(cause error, body string, readErr error, limit int) error {
-	failure := &providerFailure{cause: cause}
+func withProviderOriginal(cause, local error, body string, readErr error, limit int) error {
+	return withProviderOriginalText(cause, local, body, readErr, limit, isDiagnosticText)
+}
+
+func withProviderOriginalText(cause, local error, body string, readErr error, limit int, valid func(string) bool) error {
+	failure := &providerFailure{cause: cause, local: local}
 	switch {
 	case len(body) > limit:
 		failure.state = ProviderOriginalTooLarge
@@ -184,7 +221,7 @@ func withProviderOriginal(cause error, body string, readErr error, limit int) er
 		failure.state = ProviderOriginalIncomplete
 	case body == "":
 		failure.state = ProviderOriginalAbsent
-	case !isDiagnosticText(body):
+	case !valid(body):
 		failure.state = ProviderOriginalNotText
 	default:
 		failure.state, failure.original = ProviderOriginalComplete, body

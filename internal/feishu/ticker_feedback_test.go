@@ -64,6 +64,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 			var telemetry Telemetry
 			telemetry.BuildVersion = "fixture-version"
 			const privateError = "synthetic provider credential"
+			modelFailure := fmt.Errorf("%s: %w", privateError, codex.ErrQuota)
 			loggedNoticeID := func(t *testing.T) string {
 				t.Helper()
 				entries := logs.FilterMessage("timer turn failed").All()
@@ -181,7 +182,11 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							text := nodes[0].Text
 							assert.Contains(t, text, "排障编号："+loggedNoticeID(t)+" · "+reason)
 							assert.Contains(t, text, "fixture-version")
-							assert.NotContains(t, text, privateError)
+							want := modelFailure.Error()
+							if mode == "upstream timeout" {
+								want = context.DeadlineExceeded.Error()
+							}
+							assert.Contains(t, text, "本地错误：\n"+want+"\n\n发生时间：")
 							if mode == "notice failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
@@ -221,7 +226,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						defer release()
 						switch mode {
 						case "model failure", "notice failure":
-							return "", fmt.Errorf("%s: %w", privateError, codex.ErrQuota)
+							return "", modelFailure
 						case "revoked after claim":
 							// The card worker is idle before its first tick. The finish
 							// signal then synchronizes the authorization change.

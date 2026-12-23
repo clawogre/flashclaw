@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -145,7 +146,9 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			require.Equal(t, "text", nodes[0].Tag)
 			notice := nodes[0].Text
 			require.Contains(t, notice, "FlashClaw：fixture-version")
-			require.NotContains(t, notice, "model HTTP status 502")
+			if !tc.interrupted && !tc.fortyMB {
+				require.NotContains(t, notice, "model HTTP status 502")
+			}
 			switch {
 			case tc.fortyMB:
 				require.Contains(t, notice, "超出本渠道可发送的原文大小上限")
@@ -174,6 +177,44 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			for _, entry := range logs.All() {
 				require.NotContains(t, fmt.Sprint(entry.ContextMap()), "Authorization: Bearer synthetic")
 			}
+		})
+	}
+}
+
+func TestFeishuLocalModelErrorThroughOrdinaryAndTimerNotices(t *testing.T) {
+	const source = "  unknown fixture 🧪\r\n第二行 \t "
+	for _, timer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timer=%t", timer), func(t *testing.T) {
+			ctx := t.Context()
+			_, channels := storetest.Open(t, t.TempDir())
+			in := incoming{id: "om_fixture", chat: "oc_private"}
+			scope := scopeFor(fixtureConfig, in)
+			bound := bindFeishuFixture(t, channels, scope)
+			var posts []string
+			b := bot{cfg: fixtureConfig, scoped: bound, logger: zap.NewNop(),
+				notice: func(_ context.Context, original incoming, content string) error {
+					assert.Equal(t, in.chat, original.chat)
+					posts = append(posts, content)
+					return nil
+				},
+				timerPost: func(_ context.Context, chat, _, content string) error {
+					assert.Equal(t, scope.ChatID, chat)
+					posts = append(posts, content)
+					return nil
+				},
+			}
+			failure := errors.New(source)
+			if timer {
+				b.reportTimerFailure(ctx, feishuMapping{Key: bound.Key, Scope: scope}, 1, failure, "turn-fixture")
+			} else {
+				b.reportModelFailure(ctx, in, bound.Key, scope, failure, "turn-fixture")
+			}
+			require.Len(t, posts, 1)
+			nodes, err := decodePostNodes(posts[0])
+			require.NoError(t, err)
+			require.Len(t, nodes, 1)
+			assert.Contains(t, nodes[0].Text, "本地错误：\n"+source+"\n\n发生时间：")
+			assert.NotContains(t, nodes[0].Text, "原始错误：")
 		})
 	}
 }

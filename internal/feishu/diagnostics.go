@@ -36,16 +36,16 @@ var (
 func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, err error, turnID string) {
 	reason, detail := turnprogress.ModelTurnErrorDetails(err)
 	if errors.Is(err, vision.ErrImageStoreUnavailable) {
-		reason, detail = "image_replay_unavailable", "暂时无法读取此聊天的历史图片，本轮请求未发送。"
+		reason = "image_replay_unavailable"
 	} else if reason == "" {
-		reason, detail = "model_error", "模型暂时没能给出答复。"
+		reason = "model_error"
 	}
 	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown)
 	switch {
 	case canceled:
 		reason = "canceled"
 	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
-		reason, detail = "upstream_timeout", "上游模型请求超时。"
+		reason = "upstream_timeout"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		reason = "deadline_exceeded"
 	}
@@ -57,7 +57,7 @@ func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversati
 	if canceled || b.notice == nil {
 		return
 	}
-	b.sendTurnNotice(ctx, in.chat, in.id+"\x00turn_error", err, detail, timestamp, turnID, reason,
+	b.sendTurnNotice(ctx, in.chat, in.id+"\x00turn_error", err, timestamp, turnID, reason,
 		func(ctx context.Context) bool { return b.matchesAuthorizedScope(ctx, key, scope) },
 		func(ctx context.Context, post string) error { return b.notice(ctx, in, post) }, "Feishu turn notice failed")
 }
@@ -199,13 +199,13 @@ func turnErrorPostFits(chat, uuidKey, text string) bool {
 	return err == nil && len(body) <= turnErrorPostBytes
 }
 
-func (b bot) sendTurnNotice(ctx context.Context, chat, uuidKey string, failure error, detail, timestamp, turnID, reason string,
+func (b bot) sendTurnNotice(ctx context.Context, chat, uuidKey string, failure error, timestamp, turnID, reason string,
 	authorized func(context.Context) bool, send func(context.Context, string) error, failureLog string,
 ) {
 	if ctx.Err() != nil || !authorized(ctx) {
 		return
 	}
-	plan := turnprogress.PlanModelTurnError(failure, detail, "", timestamp, turnID, reason, b.telemetry.BuildVersion,
+	plan := turnprogress.PlanModelTurnError(failure, "", timestamp, turnID, reason, b.telemetry.BuildVersion,
 		turnErrorPostBytes, func(text string) bool { return turnErrorPostFits(chat, uuidKey, text) })
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	text := plan.Text
@@ -249,12 +249,12 @@ func (b bot) sendTurnErrorFile(ctx context.Context, chat, uuidKey, original stri
 }
 
 func (b bot) reportTimerFailure(ctx context.Context, mapping feishuMapping, id int64, err error, turnID string) {
-	reason, detail := turnprogress.VisualTurnErrorDetails(err)
+	reason, _ := turnprogress.VisualTurnErrorDetails(err)
 	if reason == "" {
-		reason, detail = turnprogress.ModelTurnErrorDetails(err)
+		reason, _ = turnprogress.ModelTurnErrorDetails(err)
 	}
 	if reason == "" {
-		reason, detail = "model_error", "模型暂时没能给出答复。"
+		reason = "model_error"
 	}
 	timestamp := turnprogress.LogTurnError(b.logger, "timer turn failed", err, modelFailureDiagnostic, reason, time.Now())
 	if errors.Is(err, context.Canceled) {
@@ -268,7 +268,7 @@ func (b bot) reportTimerFailure(ctx context.Context, mapping feishuMapping, id i
 	// unconfirmed file send instead of retrying it.
 	scope := mapping.Scope
 	key := tickerPostKey(mapping, id) + "\x00turn_error"
-	b.sendTurnNotice(ctx, scope.ChatID, key, err, detail, timestamp, turnID, reason,
+	b.sendTurnNotice(ctx, scope.ChatID, key, err, timestamp, turnID, reason,
 		func(ctx context.Context) bool { return id > 0 && b.matchesAuthorizedScope(ctx, mapping.Key, scope) },
 		func(ctx context.Context, post string) error {
 			request, cancel := context.WithTimeout(ctx, timeoutNoticeLimit)

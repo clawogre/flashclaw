@@ -463,7 +463,7 @@ func TestServeVoiceReceiveFailure(t *testing.T) {
 					}
 				case "sendMessage":
 					notices++
-					want := loggedTurnErrorNotice(t, logs, "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。", "telegram_attachment_unavailable")
+					want := loggedTurnErrorNotice(t, logs, "", "telegram_attachment_unavailable")
 					if r.FormValue("message_thread_id") != strconv.Itoa(threadID) || r.FormValue("text") != want {
 						t.Errorf("unexpected notice routing or text: %v", r.Form)
 					}

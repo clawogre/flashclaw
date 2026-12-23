@@ -205,7 +205,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				}
 				if tc.reject {
 					want := "visual model request failed: " + diagnostic + " " + credential
-					if !strings.Contains(sentError, "本地诊断：\n"+want+"\n\n") || failures[0].ContextMap()["error"] != want {
+					if !strings.Contains(sentError, "本地错误：\n"+want+"\n\n") || failures[0].ContextMap()["error"] != want {
 						t.Fatal("visual failure did not retain the original error")
 					}
 				}
