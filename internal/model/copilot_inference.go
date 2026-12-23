@@ -320,22 +320,22 @@ func unsafeCopilotArguments(raw json.RawMessage, token string) bool {
 	if jsonv2.Unmarshal(raw, &value) != nil {
 		return true
 	}
-	return copilotValueContains(value, token)
+	return copilotValueContains(value, token, false)
 }
 
-func copilotValueContains(value any, token string) bool {
+func copilotValueContains(value any, token string, rejectEscapes bool) bool {
 	switch v := value.(type) {
 	case string:
-		return strings.Contains(v, token)
+		return strings.Contains(v, token) || rejectEscapes && strings.Contains(v, "\\")
 	case []any:
 		for _, item := range v {
-			if copilotValueContains(item, token) {
+			if copilotValueContains(item, token, rejectEscapes) {
 				return true
 			}
 		}
 	case map[string]any:
 		for key, item := range v {
-			if copilotValueContains(key, token) || copilotValueContains(item, token) {
+			if copilotValueContains(key, token, rejectEscapes) || copilotValueContains(item, token, rejectEscapes) {
 				return true
 			}
 		}
