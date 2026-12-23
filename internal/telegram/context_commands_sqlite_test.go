@@ -373,26 +373,23 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		private    = diagnostic + " " + credential
 		startLine  = "08:00:00 📂 正在压缩上下文 "
 		finishLine = "08:00:00 📁 上下文压缩完成 "
-		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
-		preCommit  = "上下文压缩失败，原历史已保留。"
-		rebuild    = "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
 	)
 	for _, tc := range []struct {
-		name, notice, reason string
-		providerError        error
-		saveError            bool
-		staleCAS             bool
-		reloadError          bool
-		progressUnavailable  bool
+		name, reason        string
+		providerError       error
+		saveError           bool
+		staleCAS            bool
+		reloadError         bool
+		progressUnavailable bool
 	}{
 		{name: "progress flushes before final answer"},
 		{name: "unconfirmed progress still allows answer", progressUnavailable: true},
-		{name: "provider error before save", providerError: codex.ErrQuota, notice: preCommit, reason: "compaction_failed"},
-		{name: "context overflow before save", providerError: conversation.ErrCompactionInputTooLarge, notice: tooLarge, reason: "compaction_input_too_large"},
-		{name: "history error before save", saveError: true, notice: preCommit, reason: "compaction_failed"},
-		{name: "stale CAS preserves the winner", staleCAS: true, notice: preCommit, reason: "compaction_failed"},
-		{name: "rebuild read error after commit", reloadError: true, notice: rebuild, reason: "compaction_rebuild_failed"},
-		{name: "rebuild failure with unconfirmed progress", reloadError: true, progressUnavailable: true, notice: rebuild, reason: "compaction_rebuild_failed"},
+		{name: "provider error before save", providerError: codex.ErrQuota, reason: "compaction_failed"},
+		{name: "context overflow before save", providerError: conversation.ErrCompactionInputTooLarge, reason: "compaction_input_too_large"},
+		{name: "history error before save", saveError: true, reason: "compaction_failed"},
+		{name: "stale CAS preserves the winner", staleCAS: true, reason: "compaction_failed"},
+		{name: "rebuild read error after commit", reloadError: true, reason: "compaction_rebuild_failed"},
+		{name: "rebuild failure with unconfirmed progress", reloadError: true, progressUnavailable: true, reason: "compaction_rebuild_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := conversation.Key{ChatID: -1002020, ThreadID: 42}
@@ -408,12 +405,12 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 			initial, _ = loadContextTestTurns(t, store, key)
 			wantState := initial
 			wantState.LastID++
-			committed := tc.notice == "" || tc.reloadError
+			committed := tc.reason == "" || tc.reloadError
 			if committed {
 				wantState.ThroughID, wantState.Summary = rows[1].ID, summary
 			}
 			current := conversation.Turn{User: "new question"}
-			if tc.notice == "" {
+			if tc.reason == "" {
 				current.Assistant = "reply"
 			}
 			turns = append(turns, current)
@@ -513,7 +510,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				defer func() { cancel(); <-done }()
 				synctest.Wait()
 				wantModel := 0
-				if tc.notice == "" {
+				if tc.reason == "" {
 					wantModel = 1
 				}
 				if modelCalls != wantModel || len(outputs) != 1 {
@@ -553,11 +550,11 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					}
 				}
 				final := <-outputs
-				if tc.notice == "" {
+				if tc.reason == "" {
 					if final.method != "sendRichMessage" || testRichMarkdown(t, final.form.Get("rich_message")) != "reply" {
 						t.Fatalf("bad ordinary reply: %+v", final)
 					}
-				} else if final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, tc.notice, tc.reason) {
+				} else if final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, "", tc.reason) {
 					t.Fatalf("wrong compaction error notice or reason: %+v", final)
 				}
 				if tc.providerError != nil || tc.saveError || tc.reloadError {
