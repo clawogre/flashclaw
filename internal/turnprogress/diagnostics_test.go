@@ -55,11 +55,21 @@ func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
 	require.Contains(t, out.AfterUpload(true), "原始错误见附件："+TurnErrorFilename)
 	require.NotContains(t, out.AfterUpload(false), "原始错误见附件")
 	require.NotContains(t, plan("", MaxUTF16).Text, marker)
-	noOriginal := PlanModelTurnError(codex.ErrLocalProxyProtocol, "解释", original, "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return true })
-	require.NotContains(t, noOriginal.Text, original)
-	local := PlanModelTurnError(errors.New(original), "解释", original, "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return true })
-	require.Contains(t, local.Text, "本地诊断：\n"+original)
-	require.NotContains(t, local.Text, marker)
+}
+
+func TestPlanModelTurnErrorShowsLocalErrorWithoutMatching(t *testing.T) {
+	const unknown = "  unknown fixture error 🧪\r\n第二行 \t "
+	for _, err := range []error{errors.New(unknown), fmt.Errorf("proxy: %w", codex.ErrLocalProxyProtocol)} {
+		plan := func(fits bool) TurnErrorNotice {
+			return PlanModelTurnError(err, "", "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return fits })
+		}
+		inline := plan(true)
+		require.Contains(t, inline.Text, "本地错误：\n"+err.Error()+"\n\n发生时间：")
+		require.NotContains(t, inline.Text, "原始错误：")
+		file := plan(false)
+		require.Equal(t, err.Error(), file.Attachment)
+		require.Contains(t, file.AfterUpload(true), "本地错误见附件："+TurnErrorFilename)
+	}
 }
 
 func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
@@ -69,7 +79,7 @@ func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrRateLimited)
 	require.Contains(t, err.Error(), "sibling-fixture")
 	plan := func(fits bool) TurnErrorNotice {
-		return PlanModelTurnError(err, "解释", err.Error(), "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return fits })
+		return PlanModelTurnError(err, "解释", "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return fits })
 	}
 	inline := plan(true)
 	require.Contains(t, inline.Text, "原始错误：\n"+message+"\n\n发生时间：")
@@ -77,6 +87,11 @@ func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
 	file := plan(false)
 	require.Equal(t, message, file.Attachment)
 	require.NotContains(t, file.Text, "sibling-fixture")
+
+	err = model.WithProviderEventDiagnostic(codex.ErrRateLimited, envelope, "", len(envelope))
+	withoutOriginal := plan(true)
+	require.Contains(t, withoutOriginal.Text, "本地错误：\n"+codex.ErrRateLimited.Error())
+	require.NotContains(t, withoutOriginal.Text, "sibling-fixture")
 }
 
 func TestBuildVersionContextScope(t *testing.T) {

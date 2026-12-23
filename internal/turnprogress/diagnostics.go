@@ -86,8 +86,6 @@ func ModelTurnErrorDetails(err error) (reason, detail string) {
 		return "codex_quota", "Codex 额度已用尽，或当前套餐不包含此用量。"
 	case errors.Is(err, codex.ErrRateLimited):
 		return "codex_rate_limited", "Codex 请求过于频繁，请稍后再发。"
-	case errors.Is(err, codex.ErrLocalProxyUpstreamModelRateLimited):
-		return "upstream_model_rate_limited", "上游模型限流，请稍后重试。"
 	case errors.Is(err, codex.ErrAProxyProtocol):
 		return "a_proxy_protocol", "未收到可用的 A-Proxy 最终答复。"
 	case errors.Is(err, codex.ErrLocalProxyProtocol):
@@ -119,17 +117,13 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
-// PlanModelTurnError selects the display-only provider text. Local errors
-// can still explain the failure but are never presented as an upstream original.
-// maxInlineBytes is a cheap upper bound; fits applies the exact wire limit.
-func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
-	if text, ok := codex.LocalProxyFailureText(err); ok {
-		return PlanTurnError(detail, text, timestamp, turnID, reason, version, maxInlineBytes, fits)
-	}
+// PlanModelTurnError displays the exact upstream error when available, otherwise
+// the actual local error. A classification is not required to show either.
+func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
 	text, state := model.ProviderOriginal(err)
 	var unavailable string
 	switch state {
-	case model.ProviderOriginalAbsent, model.ProviderOriginalComplete:
+	case model.ProviderOriginalComplete:
 		return PlanTurnError(detail, text, timestamp, turnID, reason, version, maxInlineBytes, fits)
 	case model.ProviderOriginalIncomplete:
 		unavailable = "读取中断"
@@ -141,12 +135,12 @@ func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, r
 		unavailable = "上游响应不是有效的 UTF-8 文本"
 	}
 	if unavailable != "" {
-		return PlanTurnError(detail+"\n未能取得完整原始错误（"+unavailable+"），未发送不完整内容。", "", timestamp, turnID, reason, version, maxInlineBytes, fits)
+		if detail != "" {
+			detail += "\n"
+		}
+		detail += "未能取得完整原始错误（" + unavailable + "），未发送不完整内容。"
 	}
-	if errors.Is(err, codex.ErrLocalProxyProtocol) || errors.Is(err, codex.ErrAProxyProtocol) {
-		localDiagnostic = ""
-	}
-	return planTurnError(detail, localDiagnostic, timestamp, turnID, reason, version, false, maxInlineBytes, fits)
+	return planTurnError(detail, model.ProviderLocalError(err).Error(), timestamp, turnID, reason, version, "本地错误", maxInlineBytes, fits)
 }
 
 const TurnErrorFilename = "flashclaw-error.txt"
@@ -156,41 +150,43 @@ const TurnErrorFilename = "flashclaw-error.txt"
 type TurnErrorNotice struct {
 	Text       string
 	Attachment string
+	label      string
 }
 
 // PlanTurnError keeps a short original intact and never truncates a long one.
 // The channel supplies the limit of its concrete sending API.
 func PlanTurnError(detail, original, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
-	return planTurnError(detail, original, timestamp, turnID, reason, version, true, maxInlineBytes, fits)
+	return planTurnError(detail, original, timestamp, turnID, reason, version, "原始错误", maxInlineBytes, fits)
 }
 
-func planTurnError(detail, diagnostic, timestamp, turnID, reason, version string, original bool, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
-	explanation := "⚠️ FlashClaw 未完成本轮\n" + detail
+func planTurnError(detail, diagnostic, timestamp, turnID, reason, version, label string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
+	explanation := "⚠️ FlashClaw 未完成本轮"
+	if detail != "" {
+		explanation += "\n" + detail
+	}
 	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
 	if diagnostic == "" {
 		return TurnErrorNotice{Text: explanation + metadata}
 	}
-	heading := "\n\n本地诊断：\n"
-	if original {
-		heading = "\n\n原始错误：\n"
-	}
+	heading := "\n\n" + label + "：\n"
 	if len(explanation)+len(heading)+len(diagnostic)+len(metadata) <= maxInlineBytes {
 		inline := explanation + heading + diagnostic + metadata
 		if fits(inline) {
 			return TurnErrorNotice{Text: inline}
 		}
 	}
-	if !original {
-		return TurnErrorNotice{Text: explanation + metadata}
-	}
-	return TurnErrorNotice{Text: explanation + metadata, Attachment: diagnostic}
+	return TurnErrorNotice{Text: explanation + metadata, Attachment: diagnostic, label: label}
 }
 
 func (n TurnErrorNotice) AfterUpload(confirmed bool) string {
-	if confirmed {
-		return n.Text + "\n\n原始错误见附件：" + TurnErrorFilename
+	label := n.label
+	if label == "" {
+		label = "原始错误"
 	}
-	return n.Text + "\n\n未能确认原始错误附件已送达。请先检查当前聊天是否收到 " + TurnErrorFilename + "。"
+	if confirmed {
+		return n.Text + "\n\n" + label + "见附件：" + TurnErrorFilename
+	}
+	return n.Text + "\n\n未能确认" + label + "附件已送达。请先检查当前聊天是否收到 " + TurnErrorFilename + "。"
 }
 
 // FormatTurnError formats a copyable notice using diagnostic text selected by the

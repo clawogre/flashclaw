@@ -426,7 +426,7 @@ func TestServeFinalAttachmentAbandonedSave(t *testing.T) {
 				case "setMessageReaction", "sendChatAction":
 					telegramOK(w, true)
 				case "sendMessage":
-					if tc.cancel || r.FormValue("text") != loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable") {
+					if tc.cancel || r.FormValue("text") != loggedTurnErrorNotice(t, logs, "", "history_unavailable") {
 						t.Errorf("unexpected message after failed save: %v", r.Form)
 					}
 					telegramOK(w, models.Message{ID: 50})

@@ -546,19 +546,14 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
 				if options.backend == arkPlanBackend {
-					err = fmt.Errorf("invalid or incomplete Ark Agent Plan response: %s", reason)
+					err = fmt.Errorf("invalid or incomplete Ark Agent Plan response: %w", err)
 					return
 				}
 				protocol := ErrLocalProxyProtocol
 				if options.backend == aProxyBackend {
 					protocol = ErrAProxyProtocol
 				}
-				wrapped := fmt.Errorf("%w: %s", protocol, reason)
-				if failure, ok := errors.AsType[*localProxyFailure](err); ok {
-					err = &localProxyFailure{cause: wrapped, text: failure.text, limited: failure.limited}
-				} else {
-					err = wrapped
-				}
+				err = fmt.Errorf("%w: %w", protocol, err)
 			}
 		}()
 	}
@@ -883,7 +878,7 @@ type responseOptions struct {
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
 	if o.backend != "" {
-		return cause
+		return model.WithProviderOriginal(cause, data, readErr, limit)
 	}
 	return model.WithProviderDiagnostic(cause, data, readErr, limit)
 }
@@ -908,13 +903,22 @@ func (o responseOptions) streamFailure(cause error, data string, ev streamEvent)
 	if !jsontext.Value(data).IsValid() {
 		return fmt.Errorf("%w: provider diagnostic omitted (invalid or ambiguous event JSON)", cause)
 	}
-	if o.backend == arkPlanBackend {
-		return cause
-	}
+	message := streamFailureMessage(ev)
 	if o.backend != "" {
-		return localProxyFailed(cause, ev)
+		return model.WithProviderOriginal(cause, message, nil, maxSSEEventBytes)
 	}
-	return model.WithProviderEventDiagnostic(cause, data, streamFailureMessage(ev), maxSSEEventBytes)
+	return model.WithProviderEventDiagnostic(cause, data, message, maxSSEEventBytes)
+}
+
+func streamFailureMessage(event streamEvent) string {
+	text := event.Response.Error.Message
+	if text == "" {
+		text = event.Error.Message
+	}
+	if text == "" {
+		text = event.Message
+	}
+	return text
 }
 
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {
@@ -947,10 +951,10 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		if options.backend != "" {
 			if options.backend == aProxyBackend && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-				return completion{}, ErrProxyAuthentication
+				return completion{}, withDiagnostic(ErrProxyAuthentication)
 			}
 
-			return completion{}, fmt.Errorf("%s inference HTTP %d", options.backend, resp.StatusCode)
+			return completion{}, withDiagnostic(fmt.Errorf("%s inference HTTP %d", options.backend, resp.StatusCode))
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}

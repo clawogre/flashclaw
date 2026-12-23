@@ -129,6 +129,7 @@ const (
 
 type providerFailure struct {
 	cause    error
+	local    error
 	original string
 	state    ProviderOriginalState
 }
@@ -144,20 +145,34 @@ func ProviderOriginal(err error) (string, ProviderOriginalState) {
 	return "", ProviderOriginalUnknown
 }
 
+// ProviderLocalError gets the local error separately from any provider body or
+// stream envelope that was attached to the log diagnostic.
+func ProviderLocalError(err error) error {
+	if failure, ok := errors.AsType[*providerFailure](err); ok {
+		return failure.local
+	}
+	return err
+}
+
+// WithProviderOriginal carries exact text for display without changing logs.
+func WithProviderOriginal(cause error, body string, readErr error, limit int) error {
+	return withProviderOriginal(cause, cause, body, readErr, limit)
+}
+
 // WithProviderDiagnostic preserves the existing log diagnostic and the
 // classification, with the exact response carried separately for display.
 func WithProviderDiagnostic(cause error, body string, readErr error, limit int) error {
-	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), body, readErr, limit)
+	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), cause, body, readErr, limit)
 }
 
 // WithProviderEventDiagnostic uses only the decoded error message for display;
 // the event envelope retains its existing diagnostic behavior.
 func WithProviderEventDiagnostic(cause error, event, message string, limit int) error {
-	cause = providerLogDiagnostic(cause, event, nil, limit)
+	logError := providerLogDiagnostic(cause, event, nil, limit)
 	if len(event) > limit {
-		return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+		return &providerFailure{cause: logError, local: cause, state: ProviderOriginalTooLarge}
 	}
-	return withProviderOriginal(cause, message, nil, limit)
+	return withProviderOriginal(logError, cause, message, nil, limit)
 }
 
 func providerLogDiagnostic(cause error, body string, readErr error, limit int) error {
@@ -175,8 +190,8 @@ func providerLogDiagnostic(cause error, body string, readErr error, limit int) e
 	}
 }
 
-func withProviderOriginal(cause error, body string, readErr error, limit int) error {
-	failure := &providerFailure{cause: cause}
+func withProviderOriginal(cause, local error, body string, readErr error, limit int) error {
+	failure := &providerFailure{cause: cause, local: local}
 	switch {
 	case len(body) > limit:
 		failure.state = ProviderOriginalTooLarge

@@ -258,8 +258,8 @@ func TestPollingWithSQLite(t *testing.T) {
 		0:  {"general first", "general first | general second"},
 		10: {"a first", "a first | a second"},
 		20: {"b first",
-			loggedTurnErrorNotice(t, logs, "未收到可用的 Codex 最终答复。", "codex_protocol"),
-			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "b first | b second"},
+			loggedTurnErrorNotice(t, logs, "", "codex_protocol"),
+			loggedTurnErrorNotice(t, logs, "", "model_error"), "b first | b second"},
 	} {
 		if !slices.Equal(seen[thread], want) {
 			t.Errorf("topic %d replies = %q, want %q", thread, seen[thread], want)
