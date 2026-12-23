@@ -19,7 +19,9 @@ func TestIndependentWorkCompletesBeforeQuestion(t *testing.T) {
 	const marker = "independent work completed"
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, workspace.TelegramPrompt("Fixture"))
+			shared, err := workspace.WithSharedPrompt("Fixture", workspace.Layout{}, "")
+			require.NoError(t, err)
+			ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, workspace.TelegramPrompt(shared))
 			lane := openTestLane(t, tickerTestKey)
 			queue, outputs, _ := startTickerTopic(t, ctx, provider, lane.History, lane.History)
 			path := filepath.Join(t.TempDir(), "independent.txt")
