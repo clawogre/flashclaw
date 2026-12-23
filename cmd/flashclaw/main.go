@@ -254,7 +254,7 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	defer imageRoot.Close()
 	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root},
 		sqlite.WithTickerCommandRunner(tools.TickerCommandRunner(layout.WorkDir)),
-		sqlite.WithIncognitoPrompts(layout.WorkDir, workspace.IncognitoChannelPrompt))
+		sqlite.WithIncognitoPrompts(layout.WorkDir))
 	remote, err := viking.New(cfg.OpenViking.BaseURL, cfg.OpenViking.APIKey)
 	if err != nil {
 		return err

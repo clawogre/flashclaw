@@ -54,15 +54,6 @@ func FeishuPrompt(prompt string) string {
 	return prompt + "\n\n" + feishuPromptSource
 }
 
-// IncognitoChannelPrompt retains only the Telegram supplement. Feishu does not
-// add a supplement, and neither channel inherits the shared prompt.
-func IncognitoChannelPrompt(channel string) string {
-	if channel == "telegram" {
-		return telegramPromptSource
-	}
-	return ""
-}
-
 // ReadDefaultPrompt loads the workspace's system prompt as UTF-8 Markdown.
 // It returns the bytes as written, including indentation and newlines.
 func ReadDefaultPrompt(dir string) (string, error) {

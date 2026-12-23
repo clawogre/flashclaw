@@ -69,7 +69,7 @@ func TestChannelPromptsAppendSharedRulesAndOnlyTheirSupplement(t *testing.T) {
 	assert.Equal(t, markdown, string(data), "workspace prompt file changed")
 }
 
-func TestSharedPromptPathsAndIncognitoSupplements(t *testing.T) {
+func TestSharedPromptRuntimePaths(t *testing.T) {
 	const base = "fixture {{ .DataDir }}"
 	for _, tc := range []struct{ data, source string }{
 		{}, {data: "/runtime data"}, {source: "/installed/source"}, {data: "/runtime data", source: "/installed/source"},
@@ -90,8 +90,6 @@ func TestSharedPromptPathsAndIncognitoSupplements(t *testing.T) {
 			assert.Contains(t, got, "FlashClaw build is at /installed/source/.")
 		}
 	}
-	assert.Equal(t, telegramPromptSource, IncognitoChannelPrompt("telegram"))
-	assert.Empty(t, IncognitoChannelPrompt("feishu"))
 }
 
 func readBundledPrompt(t *testing.T, name string) string {

@@ -53,7 +53,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 		return "answer fixture", nil
 	})
 	open := func() (*sqlite.Channels, *sqlite.ChannelSession, sqlite.Scope) {
-		channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: media}, sqlite.WithIncognitoPrompts(dir, func(channel string) string { return "built-in " + channel }))
+		channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: media}, sqlite.WithIncognitoPrompts(dir))
 		bound, err := channels.Bind(ctx, identity, nil, conversation.Key{ChatID: -1, ThreadID: 1}, model, allowTestScope, false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, bound.Close()) })
@@ -133,7 +133,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	rows, err = j.Load(ctx)
 	require.NoError(t, err)
 	require.Empty(t, rows, "A must not be replayed after transport receipt")
-	assert.Equal(t, "selected prompt snapshot\n\nbuilt-in telegram", prompt)
+	assert.Equal(t, "selected prompt snapshot", prompt)
 	assert.NotContains(t, req[0].Content, "workspace memory fixture")
 	assert.NotContains(t, req[0].Content, "normal before")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "prompts", "SELECTED.md"), []byte("changed after confirmation"), 0600))
@@ -144,7 +144,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	_, err = bound.Session.Reply(withMemory, "incognito after restart")
 	require.NoError(t, err)
 	assert.Contains(t, req[0].Content, "incognito raw input")
-	assert.Equal(t, "selected prompt snapshot\n\nbuilt-in telegram", prompt)
+	assert.Equal(t, "selected prompt snapshot", prompt)
 	active, err := store.ActiveEpoch(ctx, scope)
 	require.NoError(t, err)
 	require.NoError(t, store.Compact(ctx, scope, active.ID, active.StableThrough, active.StableThrough, "incognito summary fixture", true, time.Now()))

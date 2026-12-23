@@ -22,7 +22,6 @@ type TextHistory struct {
 	authorize        Authorize
 	excluded         bool
 	workspaceDir     string
-	incognitoBase    func(channel string) string
 	promptChanged    func() <-chan struct{}
 	runTickerCommand conversation.TickerCommandRunner
 }

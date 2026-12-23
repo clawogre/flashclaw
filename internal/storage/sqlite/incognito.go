@@ -17,10 +17,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// WithIncognitoPrompts configures per-session user prompts separately from
-// built-in channel rules and the standard model's workspace memory prompt.
-func WithIncognitoPrompts(dir string, base func(string) string) ChannelOption {
-	return func(c *Channels) { c.workspaceDir, c.incognitoBase = dir, base }
+// WithIncognitoPrompts configures the workspace used for explicit prompt selection.
+func WithIncognitoPrompts(dir string) ChannelOption {
+	return func(c *Channels) { c.workspaceDir = dir }
 }
 
 type PromptChoice struct {
@@ -99,17 +98,8 @@ func (h *TextHistory) SessionPrompt(ctx context.Context, key conversation.Key) (
 	if !prompt.Valid {
 		return "", false, conversation.ErrPromptSelectionPending
 	}
-	base := ""
-	if h.incognitoBase != nil {
-		base = h.incognitoBase(h.identity.Channel)
-	}
-	if prompt.String == "" {
-		return base, true, nil
-	}
-	if base == "" {
-		return prompt.String, true, nil
-	}
-	return prompt.String + "\n\n" + base, true, nil
+	// A confirmed empty selection overrides the provider defaults, too.
+	return prompt.String, true, nil
 }
 
 // AwaitPromptSelection keeps the first pending input claimed by its existing
