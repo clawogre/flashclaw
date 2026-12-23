@@ -196,6 +196,11 @@ func TestLocalProxyStreamRequiresCompletion(t *testing.T) {
 			assert.Empty(t, reply)
 			if tc.status == http.StatusOK {
 				assert.ErrorIs(t, err, ErrLocalProxyProtocol)
+			} else {
+				original, state := model.ProviderOriginal(err)
+				require.Equal(t, model.ProviderOriginalComplete, state)
+				assert.Equal(t, tc.body, original)
+				assert.EqualError(t, err, "x-proxy inference HTTP 401")
 			}
 			assert.NotErrorIs(t, err, ErrLoginRequired)
 			assert.NotContains(t, err.Error(), "private fixture")

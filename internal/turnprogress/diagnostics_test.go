@@ -99,6 +99,8 @@ func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
 func TestArkResponsesFailureNotices(t *testing.T) {
 	const sse = "text/event-stream"
 	const badGateway = "ark-agent-plan inference HTTP 502"
+	const unauthorized = "  " + `{"error":{"code":"invalid_api_key","message":"private fixture"}}` + "\r\n"
+	const requestID = "id: req-17\nupstream unavailable"
 	const failure = `data: {"type":"response.failed","response":{"error":{"message":"  busy\r\n工单  "},"encrypted_content":"fixture-sibling"}}` + "\n\n"
 	const delta = `data: {"type":"response.output_text.delta","delta":"fixture-delta"}` + "\n\n"
 	const tool = `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"fixture_not_available","call_id":"call_fixture","arguments":"{}"}]}}` + "\n\n"
@@ -111,14 +113,18 @@ func TestArkResponsesFailureNotices(t *testing.T) {
 		attach                                                   bool
 	}{
 		{name: "SSE inline", status: 502, media: sse, wire: failure, original: "  busy\r\n工单  "},
-		{name: "SSE long, with prior delta, rewritten media", status: 502, media: "text/plain", wire: delta + strings.Replace(failure, `  busy\r\n工单  `, large, 1), original: large, attach: true},
+		{name: "SSE short with empty ID and rewritten media", status: 502, media: "text/plain", wire: "id\n" + delta + failure, original: "  busy\r\n工单  "},
+		{name: "SSE long with empty ID, prior delta and rewritten media", status: 502, media: "text/plain", wire: "id\n" + delta + strings.Replace(failure, `  busy\r\n工单  `, large, 1), original: large, attach: true},
 		{name: "SSE half frame", status: 502, media: sse, wire: failure[:len(failure)-5], local: badGateway},
+		{name: "SSE half frame with ignored field and rewritten media", status: 502, media: "text/plain", wire: "ignored: prelude\r\nid\r\n" + failure[:len(failure)-5], local: badGateway},
 		{name: "SSE missing blank delimiter", status: 502, media: sse, wire: strings.TrimSuffix(failure, "\n"), local: badGateway},
 		{name: "SSE ambiguous fields", status: 502, media: sse, wire: `data: {"type":"error","message":"fixture-one","error":{"message":"fixture-two"}}` + "\n\n", local: badGateway},
 		{name: "SSE duplicate keys", status: 502, media: sse, wire: `data: {"type":"error","message":"fixture-one","message":"fixture-two"}` + "\n\n", local: badGateway},
 		{name: "SSE control bytes stay in TXT", status: 502, media: sse, wire: `data: {"type":"error","message":"\u001b[31mbusy\u001b[0m"}` + "\n\n", original: "\x1b[31mbusy\x1b[0m", attach: true},
 		{name: "partial content", status: 206, media: "text/plain", wire: "part", contentRange: "bytes 0-3/100", local: "ark-agent-plan inference HTTP 206"},
 		{name: "accepted receipt", status: 202, media: "application/json", wire: `{"id":"fixture-task"}`, local: "ark-agent-plan inference HTTP 202"},
+		{name: "ordinary 401 JSON with streaming header", status: 401, media: sse, wire: unauthorized, original: unauthorized},
+		{name: "ordinary text with request ID", status: 502, media: "text/plain", wire: requestID, original: requestID},
 		{name: "ordinary JSON", status: 502, media: "application/json", wire: "  {\"error\":\"busy\"}\r\n", original: "  {\"error\":\"busy\"}\r\n"},
 		{name: "ordinary text", status: 502, media: "text/plain", wire: "  busy\r\n", original: "  busy\r\n"},
 		{name: "unknown tool", status: 200, media: sse, wire: tool, local: "invalid or incomplete Ark Agent Plan response: tool_unavailable", reason: "tool_unavailable"},
@@ -144,6 +150,10 @@ func TestArkResponsesFailureNotices(t *testing.T) {
 			_, err = p.WithTools(tools.New(t.TempDir())).Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
 			require.Error(t, err)
 			require.Equal(t, 1, requests)
+			if tc.status == http.StatusUnauthorized {
+				require.EqualError(t, err, "ark-agent-plan inference HTTP 401")
+				require.NotErrorIs(t, err, codex.ErrLoginRequired)
+			}
 			if tc.reason != "" {
 				require.ErrorIs(t, err, codex.ErrProtocol)
 				require.ErrorIs(t, err, codex.ErrArkPlanProtocol)
