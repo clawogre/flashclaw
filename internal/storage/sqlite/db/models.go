@@ -158,6 +158,7 @@ type ToolCall struct {
 	Arguments      string
 	Result         sql.NullString
 	ImageIds       string
+	ErasedAt       sql.NullInt64
 }
 
 type Turn struct {

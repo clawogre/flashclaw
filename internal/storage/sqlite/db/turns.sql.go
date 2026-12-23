@@ -382,7 +382,7 @@ func (q *Queries) ListRecentHistory(ctx context.Context, arg ListRecentHistoryPa
 }
 
 const listToolCalls = `-- name: ListToolCalls :many
-SELECT provider_call_id,tool_name,arguments,result,image_ids
+SELECT provider_call_id,tool_name,arguments,result,image_ids,erased_at
 FROM tool_calls WHERE turn_id=?1 AND step_seq=?2 ORDER BY position
 `
 
@@ -397,6 +397,7 @@ type ListToolCallsRow struct {
 	Arguments      string
 	Result         sql.NullString
 	ImageIds       string
+	ErasedAt       sql.NullInt64
 }
 
 func (q *Queries) ListToolCalls(ctx context.Context, arg ListToolCallsParams) ([]ListToolCallsRow, error) {
@@ -414,6 +415,7 @@ func (q *Queries) ListToolCalls(ctx context.Context, arg ListToolCallsParams) ([
 			&i.Arguments,
 			&i.Result,
 			&i.ImageIds,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
