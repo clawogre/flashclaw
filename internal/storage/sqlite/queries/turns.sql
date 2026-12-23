@@ -46,7 +46,7 @@ SELECT seq,kind,CAST(coalesce(input_source,'') AS TEXT) AS input_source,body,inp
 FROM turn_steps WHERE turn_id=sqlc.arg(turn_id) ORDER BY seq;
 
 -- name: ListToolCalls :many
-SELECT provider_call_id,tool_name,arguments,result,image_ids
+SELECT provider_call_id,tool_name,arguments,result,image_ids,erased_at
 FROM tool_calls WHERE turn_id=sqlc.arg(turn_id) AND step_seq=sqlc.arg(step_seq) ORDER BY position;
 
 -- name: ListAuthoredTurnInputs :many

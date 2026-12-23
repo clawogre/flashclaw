@@ -22,11 +22,15 @@ type ToolCall struct {
 
 type RecordedToolCall struct {
 	ToolCall
+	Erased   bool     `json:"erased,omitempty"`
 	Result   *string  `json:"result"`
 	ImageIDs []string `json:"-"`
 }
 
 func (c RecordedToolCall) HistoryResult() string {
+	if c.Erased {
+		return "Synthetic tool result: historical tool payload erased."
+	}
 	if c.Result == nil {
 		return missingToolResult
 	}

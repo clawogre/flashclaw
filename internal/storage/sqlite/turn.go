@@ -24,13 +24,14 @@ type Input struct {
 
 type Call struct {
 	ProviderID, Name, Arguments string
+	ErasedAt                    *int64
 	Result                      *string
 	ImageIDs                    []string
 }
 
 // HistoryResult renders an unknown outcome without implying the tool can be retried.
 func (c Call) HistoryResult() string {
-	return (conversation.RecordedToolCall{Result: c.Result}).HistoryResult()
+	return (conversation.RecordedToolCall{Result: c.Result, Erased: c.ErasedAt != nil}).HistoryResult()
 }
 
 type Step struct {
@@ -313,7 +314,7 @@ func readCalls(ctx context.Context, q *db.Queries, conversationID, id, seq int64
 	}
 	var calls []Call
 	for _, row := range rows {
-		call := Call{ProviderID: row.ProviderCallID, Name: row.ToolName, Arguments: row.Arguments, Result: stringPointer(row.Result)}
+		call := Call{ProviderID: row.ProviderCallID, Name: row.ToolName, Arguments: row.Arguments, Result: stringPointer(row.Result), ErasedAt: int64Pointer(row.ErasedAt)}
 		if err := json.Unmarshal([]byte(row.ImageIds), &call.ImageIDs); err != nil {
 			return nil, err
 		}

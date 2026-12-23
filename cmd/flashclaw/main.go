@@ -236,6 +236,8 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 		return err
 	}
 	defer store.Close()
+	stopErasure := store.StartToolErasure(ctx, logger)
+	defer stopErasure()
 	if root != nil {
 		defer root.Close()
 	}

@@ -295,3 +295,77 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 		})
 	}
 }
+
+func TestToolErasureWaitsForArchivedExtraction(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	dir, s, _, scope := openTestWorkspace(t, "telegram")
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	_, images, err := s.OpenMedia(sqlite.MediaRoots{Images: root, Attachments: root}, scope)
+	require.NoError(t, err)
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	imageID, err := images.Put(ctx, &pixels)
+	require.NoError(t, err)
+	old, err := s.StartTurn(ctx, scope, sqlite.Input{Body: "old input"}, false, now)
+	require.NoError(t, err)
+	const args = `{"path":"original fixture"}`
+	round, err := s.AppendToolRound(ctx, scope, old, "", []sqlite.Call{{ProviderID: "1", Name: "read_file", Arguments: args}, {ProviderID: "2", Name: "get_image", Arguments: `{}`}, {ProviderID: "3", Name: "unrecorded", Arguments: `{}`}})
+	require.NoError(t, err)
+	require.NoError(t, s.RecordToolResult(ctx, scope, old, round, 0, "original result", nil))
+	require.NoError(t, s.RecordToolResult(ctx, scope, old, round, 1, conversation.ImageToolResult(imageID), []string{imageID}))
+	require.NoError(t, s.FinishTurn(ctx, scope, old, "silent", nil, now))
+	e, err := s.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, s.MemorizeNoChange(ctx, scope, e.ID, 0, old))
+	last := finishTestTurn(t, s, scope, sqlite.Input{Body: "new input"}, "silent", now)
+	require.NoError(t, s.Compact(ctx, scope, e.ID, last, last, "summary", true, now))
+	sweep := func(want int64) {
+		t.Helper()
+		n, err := s.EraseObsoleteToolCalls(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, n)
+	}
+	sweep(0)
+	w, err := Open(dir, new(vikingtest.Entries), nil, func(context.Context, string, string) (string, error) {
+		t.Fatal("missing image handoff")
+		return "", nil
+	}, zap.NewNop())
+	require.NoError(t, err)
+	defer w.Close()
+	invoked := false
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, s, scope, e.ID, now, func(ctx context.Context, payload string, ids []string) (string, error) {
+		invoked = true
+		var input dailyInput
+		require.NoError(t, json.Unmarshal([]byte(payload), &input))
+		require.Len(t, input.Turns, 2)
+		require.False(t, input.Turns[0].New)
+		calls := input.Turns[0].Steps[1].Calls
+		require.Equal(t, args, calls[0].Arguments)
+		require.Equal(t, new("original result"), calls[0].Result)
+		require.Equal(t, []string{imageID}, calls[1].ImageIDs)
+		require.Nil(t, calls[2].Result)
+		require.Equal(t, []string{imageID}, ids)
+		_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, images), payload, ids)
+		return "[]", err
+	}))
+	require.True(t, invoked)
+	sweep(3)
+	sweep(0)
+	rows, err := s.History(ctx, scope, 0, old, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	calls := rows[0].Steps[1].Calls
+	require.Len(t, calls, 3)
+	for _, c := range calls {
+		require.NotNil(t, c.ErasedAt)
+		require.Equal(t, "{}", c.Arguments)
+		require.Nil(t, c.Result)
+		require.Empty(t, c.ImageIDs)
+		require.NotEqual(t, (sqlite.Call{}).HistoryResult(), c.HistoryResult())
+	}
+	_, err = images.Get(ctx, imageID)
+	require.NoError(t, err)
+}

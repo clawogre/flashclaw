@@ -261,7 +261,7 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 			for _, call := range step.Calls {
 				round.Calls = append(round.Calls, conversation.RecordedToolCall{
 					ID: call.ProviderID, Name: call.Name, Arguments: call.Arguments,
-					Result:   call.Result,
+					Result: call.Result, Erased: call.ErasedAt != nil,
 					ImageIDs: call.ImageIDs,
 				})
 			}
