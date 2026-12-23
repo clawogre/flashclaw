@@ -19,30 +19,32 @@ func ResolveLayout(workspace, data string) (Layout, error) {
 	if data == "" {
 		return Layout{WorkDir: workspace}, nil
 	}
-	abs, err := filepath.Abs(data)
+	dataDir, err := filepath.Abs(data)
 	if err != nil {
 		return Layout{}, fmt.Errorf("resolve --data-dir: %w", err)
 	}
-	info, err := os.Lstat(abs)
+	info, err := os.Lstat(dataDir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return Layout{}, errors.New("--data-dir must be an existing private directory (mode 0700), not a symlink")
 	}
-	data, err = filepath.EvalSymlinks(abs)
+	realData, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
 		return Layout{}, fmt.Errorf("resolve private data directory: %w", err)
 	}
-	work, err := filepath.Abs(workspace)
+	workDir, err := filepath.Abs(workspace)
 	if err != nil {
 		return Layout{}, fmt.Errorf("resolve --workspace: %w", err)
 	}
-	work, err = filepath.EvalSymlinks(work)
+	realWork, err := filepath.EvalSymlinks(workDir)
 	if err != nil {
 		return Layout{}, fmt.Errorf("resolve workspace directory: %w", err)
 	}
-	if containsPath(work, data) || containsPath(data, work) {
+	// Compare the physical directories so aliases cannot hide overlap, but
+	// retain the configured names for prompts, shell cwd and tool paths.
+	if containsPath(realWork, realData) || containsPath(realData, realWork) {
 		return Layout{}, errors.New("--data-dir and --workspace must be separate directories, neither inside the other")
 	}
-	return Layout{WorkDir: work, DataDir: data}, nil
+	return Layout{WorkDir: workDir, DataDir: dataDir}, nil
 }
 
 func containsPath(root, path string) bool {

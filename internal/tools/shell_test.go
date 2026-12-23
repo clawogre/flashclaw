@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"flashclaw/internal/workspace"
 )
 
 func shellTestWorkspace(t *testing.T) string {
@@ -46,6 +48,26 @@ func TestRunShellWorkspaceAndPipe(t *testing.T) {
 	if want := (shellResult{Stdout: resolved + "\nhello world\n"}); err != nil || result != want {
 		t.Fatalf("runShell = %#v, %v; want %#v", result, err, want)
 	}
+}
+
+func TestRunShellPreservesConfiguredWorkspaceAlias(t *testing.T) {
+	disk := shellTestWorkspace(t)
+	alias := filepath.Join(t.TempDir(), "install")
+	require.NoError(t, os.Symlink(disk, alias))
+	for _, name := range []string{"workspace", "data"} {
+		require.NoError(t, os.Mkdir(filepath.Join(disk, name), 0700))
+	}
+	logical := filepath.Join(alias, "workspace")
+	physical, err := filepath.EvalSymlinks(logical)
+	require.NoError(t, err)
+	layout, err := workspace.ResolveLayout(logical, filepath.Join(alias, "data"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(logical, "fixture"), []byte("relative file\n"), 0600))
+	registry := NewWithData(layout.WorkDir, layout.DataDir)
+	output := registry.Execute(t.Context(), "exec_shell", `{"command":"pwd; pwd -P; cat fixture","description":"Check logical and physical workspace paths"}`)
+	var result shellResult
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	require.Equal(t, shellResult{Stdout: logical + "\n" + physical + "\nrelative file\n"}, result, output)
 }
 
 func TestUnscopedShellOmitsInheritedSessionID(t *testing.T) {
