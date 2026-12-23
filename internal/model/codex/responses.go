@@ -214,7 +214,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	known := map[string]bool{}
 	turnTools := tools.ForTurn(ctx, m.tools)
-	if shellDisabled {
+	if shellDisabled && !conversation.IsIncognito(ctx) {
 		turnTools = turnTools.WithoutShell(ctx)
 		// Return a tool error if the provider sends a shell call anyway.
 		known[tools.ExecShellName] = true
