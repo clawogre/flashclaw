@@ -154,6 +154,24 @@ func ProviderLocalError(err error) error {
 	return err
 }
 
+// WrapProviderError adds local context without losing the separately carried
+// display text or exposing a log-only provider body as a local error.
+func WrapProviderError(err error, wrap func(error) error) error {
+	if failure, ok := err.(*providerFailure); ok {
+		wrapped := *failure
+		wrapped.cause = wrap(failure.cause)
+		wrapped.local = wrap(failure.local)
+		return &wrapped
+	}
+	return wrap(err)
+}
+
+// WithProviderStreamOriginal carries a decoded stream message, not the frame.
+// Valid UTF-8 control characters can be preserved in a TXT attachment.
+func WithProviderStreamOriginal(cause error, message string, limit int) error {
+	return withProviderOriginalText(cause, cause, message, nil, limit, utf8.ValidString)
+}
+
 // WithProviderOriginal carries exact text for display without changing logs.
 func WithProviderOriginal(cause error, body string, readErr error, limit int) error {
 	return withProviderOriginal(cause, cause, body, readErr, limit)
@@ -172,7 +190,7 @@ func WithProviderEventDiagnostic(cause error, event, message string, limit int) 
 	if len(event) > limit {
 		return &providerFailure{cause: logError, local: cause, state: ProviderOriginalTooLarge}
 	}
-	return withProviderOriginal(logError, cause, message, nil, limit)
+	return withProviderOriginalText(logError, cause, message, nil, limit, utf8.ValidString)
 }
 
 func providerLogDiagnostic(cause error, body string, readErr error, limit int) error {
@@ -191,6 +209,10 @@ func providerLogDiagnostic(cause error, body string, readErr error, limit int) e
 }
 
 func withProviderOriginal(cause, local error, body string, readErr error, limit int) error {
+	return withProviderOriginalText(cause, local, body, readErr, limit, isDiagnosticText)
+}
+
+func withProviderOriginalText(cause, local error, body string, readErr error, limit int, valid func(string) bool) error {
 	failure := &providerFailure{cause: cause, local: local}
 	switch {
 	case len(body) > limit:
@@ -199,7 +221,7 @@ func withProviderOriginal(cause, local error, body string, readErr error, limit 
 		failure.state = ProviderOriginalIncomplete
 	case body == "":
 		failure.state = ProviderOriginalAbsent
-	case !isDiagnosticText(body):
+	case !valid(body):
 		failure.state = ProviderOriginalNotText
 	default:
 		failure.state, failure.original = ProviderOriginalComplete, body

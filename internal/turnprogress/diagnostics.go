@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"go.uber.org/zap"
 
@@ -90,6 +92,8 @@ func ModelTurnErrorDetails(err error) (reason, detail string) {
 		return "a_proxy_protocol", "未收到可用的 A-Proxy 最终答复。"
 	case errors.Is(err, codex.ErrLocalProxyProtocol):
 		return "x_proxy_protocol", "未收到可用的 X Proxy 最终答复。"
+	case errors.Is(err, codex.ErrArkPlanProtocol):
+		return "ark_plan_protocol", "未收到可用的 Ark Agent Plan 最终答复。"
 	case errors.Is(err, codex.ErrProtocol):
 		return "codex_protocol", "未收到可用的 Codex 最终答复。"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -169,13 +173,18 @@ func planTurnError(detail, diagnostic, timestamp, turnID, reason, version, label
 		return TurnErrorNotice{Text: explanation + metadata}
 	}
 	heading := "\n\n" + label + "：\n"
-	if len(explanation)+len(heading)+len(diagnostic)+len(metadata) <= maxInlineBytes {
+	if len(explanation)+len(heading)+len(diagnostic)+len(metadata) <= maxInlineBytes && !strings.ContainsFunc(diagnostic, fileOnlyErrorRune) {
 		inline := explanation + heading + diagnostic + metadata
 		if fits(inline) {
 			return TurnErrorNotice{Text: inline}
 		}
 	}
 	return TurnErrorNotice{Text: explanation + metadata, Attachment: diagnostic, label: label}
+}
+
+// Preserve control characters in the TXT rather than embedding them in chat.
+func fileOnlyErrorRune(r rune) bool {
+	return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
 }
 
 func (n TurnErrorNotice) AfterUpload(confirmed bool) string {

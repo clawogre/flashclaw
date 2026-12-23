@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/tools"
 )
 
 func TestFormatTurnErrorUTF16Boundary(t *testing.T) {
@@ -93,6 +95,96 @@ func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
 	require.Contains(t, withoutOriginal.Text, "本地错误：\n"+codex.ErrRateLimited.Error())
 	require.NotContains(t, withoutOriginal.Text, "sibling-fixture")
 }
+
+func TestArkResponsesFailureNotices(t *testing.T) {
+	const sse = "text/event-stream"
+	const badGateway = "ark-agent-plan inference HTTP 502"
+	const failure = `data: {"type":"response.failed","response":{"error":{"message":"  busy\r\n工单  "},"encrypted_content":"fixture-sibling"}}` + "\n\n"
+	const delta = `data: {"type":"response.output_text.delta","delta":"fixture-delta"}` + "\n\n"
+	const tool = `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"fixture_not_available","call_id":"call_fixture","arguments":"{}"}]}}` + "\n\n"
+	large := strings.Repeat("雪", 5000)
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	for _, tc := range []struct {
+		name, media, wire, contentRange, original, local, reason string
+		status                                                   int
+		attach                                                   bool
+	}{
+		{name: "SSE inline", status: 502, media: sse, wire: failure, original: "  busy\r\n工单  "},
+		{name: "SSE long, with prior delta, rewritten media", status: 502, media: "text/plain", wire: delta + strings.Replace(failure, `  busy\r\n工单  `, large, 1), original: large, attach: true},
+		{name: "SSE half frame", status: 502, media: sse, wire: failure[:len(failure)-5], local: badGateway},
+		{name: "SSE missing blank delimiter", status: 502, media: sse, wire: strings.TrimSuffix(failure, "\n"), local: badGateway},
+		{name: "SSE ambiguous fields", status: 502, media: sse, wire: `data: {"type":"error","message":"fixture-one","error":{"message":"fixture-two"}}` + "\n\n", local: badGateway},
+		{name: "SSE duplicate keys", status: 502, media: sse, wire: `data: {"type":"error","message":"fixture-one","message":"fixture-two"}` + "\n\n", local: badGateway},
+		{name: "SSE control bytes stay in TXT", status: 502, media: sse, wire: `data: {"type":"error","message":"\u001b[31mbusy\u001b[0m"}` + "\n\n", original: "\x1b[31mbusy\x1b[0m", attach: true},
+		{name: "partial content", status: 206, media: "text/plain", wire: "part", contentRange: "bytes 0-3/100", local: "ark-agent-plan inference HTTP 206"},
+		{name: "accepted receipt", status: 202, media: "application/json", wire: `{"id":"fixture-task"}`, local: "ark-agent-plan inference HTTP 202"},
+		{name: "ordinary JSON", status: 502, media: "application/json", wire: "  {\"error\":\"busy\"}\r\n", original: "  {\"error\":\"busy\"}\r\n"},
+		{name: "ordinary text", status: 502, media: "text/plain", wire: "  busy\r\n", original: "  busy\r\n"},
+		{name: "unknown tool", status: 200, media: sse, wire: tool, local: "invalid or incomplete Ark Agent Plan response: tool_unavailable", reason: "tool_unavailable"},
+		{name: "no stream error message", status: 200, media: sse, wire: `data: {"type":"response.failed","response":{"encrypted_content":"fixture-sibling"}}` + "\n\n", local: "invalid or incomplete Ark Agent Plan response: sse_response_failed", reason: "sse_response_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			http.DefaultTransport = noticeTestTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				requests++
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", tc.media)
+				w.Header().Set("Content-Length", fmt.Sprint(len(tc.wire)))
+				if tc.contentRange != "" {
+					w.Header().Set("Content-Range", tc.contentRange)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.WriteString(tc.wire)
+				return w.Result(), nil
+			})
+			p, err := codex.NewArkPlanModel("fixture", "", "", "fixture-only")
+			require.NoError(t, err)
+			_, err = p.WithTools(tools.New(t.TempDir())).Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.Error(t, err)
+			require.Equal(t, 1, requests)
+			if tc.reason != "" {
+				require.ErrorIs(t, err, codex.ErrProtocol)
+				require.ErrorIs(t, err, codex.ErrArkPlanProtocol)
+				require.EqualError(t, err, tc.local)
+				reason, _ := ModelTurnErrorDetails(err)
+				require.Equal(t, "ark_plan_protocol", reason)
+				core, logs := observer.New(zap.WarnLevel)
+				LogTurnError(zap.New(core), "model failure", err, err.Error(), reason, time.Now())
+				entry := logs.All()[0].ContextMap()
+				require.Equal(t, tc.reason, entry["protocol_reason"])
+				require.Equal(t, "ark_plan_protocol", entry["reason"])
+			}
+			reason, _ := ModelTurnErrorDetails(err)
+			plan := PlanModelTurnError(err, "", "time", "fixture", reason, "version", MaxUTF16*3, func(text string) bool {
+				return UTF16Units(text) <= MaxUTF16
+			})
+			if tc.reason != "" {
+				require.Contains(t, plan.Text, "排障编号：fixture · ark_plan_protocol")
+			}
+			for _, not := range []string{"data: ", "fixture-sibling", "fixture-delta", "fixture-task", "fixture-one", "fixture-two", "Codex"} {
+				require.NotContains(t, plan.Text, not)
+				require.NotContains(t, plan.Attachment, not)
+			}
+			if tc.attach {
+				require.Equal(t, tc.original, plan.Attachment)
+				require.Contains(t, plan.AfterUpload(true), "原始错误见附件：")
+			} else if tc.original != "" {
+				require.Empty(t, plan.Attachment)
+				require.Contains(t, plan.Text, "原始错误：\n"+tc.original+"\n\n发生时间：")
+			} else {
+				require.Empty(t, plan.Attachment)
+				require.NotContains(t, plan.Text, "原始错误：")
+				require.Contains(t, plan.Text, "本地错误：\n"+tc.local+"\n\n发生时间：")
+			}
+		})
+	}
+}
+
+type noticeTestTransport func(*http.Request) (*http.Response, error)
+
+func (f noticeTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBuildVersionContextScope(t *testing.T) {
 	base := t.Context()

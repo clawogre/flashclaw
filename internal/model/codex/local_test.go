@@ -286,6 +286,7 @@ func TestLocalProxyFailureRetainsOriginalText(t *testing.T) {
 		{name: "nested rate limit", text: "上游 HTTP 429\r\n{\"code\":-2004,\"message\":\"model QPM/TPM rate limited\"}\nfixture-key=not-a-secret  "},
 		{name: "earlier classification keeps original", code: "model_not_found", text: "未知模型\r\nfixture-key=synthetic  "},
 		{name: "no upstream text"},
+		{name: "valid UTF-8 ANSI", text: "\x1b[31mbusy\x1b[0m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mockLocalModel(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -303,6 +304,8 @@ func TestLocalProxyFailureRetainsOriginalText(t *testing.T) {
 				require.ErrorIs(t, err, model.ErrModelNotFound)
 			} else {
 				require.ErrorIs(t, err, ErrLocalProxyProtocol)
+				require.ErrorIs(t, err, ErrProtocol)
+				assert.NotContains(t, err.Error(), "Codex")
 			}
 			assert.Empty(t, reply)
 			original, state := model.ProviderOriginal(err)

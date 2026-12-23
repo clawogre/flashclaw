@@ -133,6 +133,8 @@ func TestArkResponsesPreservesFailure(t *testing.T) {
 			require.Zero(t, tool.invocations.Load())
 			if tc.reason != "" {
 				require.ErrorIs(t, err, ErrProtocol)
+				require.ErrorIs(t, err, ErrArkPlanProtocol)
+				require.NotContains(t, err.Error(), "Codex")
 			}
 			original, state := model.ProviderOriginal(err)
 			require.Equal(t, tc.original, original)

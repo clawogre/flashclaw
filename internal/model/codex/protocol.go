@@ -2,6 +2,19 @@ package codex
 
 import "errors"
 
+// ErrArkPlanProtocol identifies an invalid or incomplete Ark Agent Plan response.
+var ErrArkPlanProtocol = errors.New("invalid or incomplete Ark Agent Plan response")
+
+type backendProtocolError struct {
+	backend error
+	reason  string
+	cause   error
+}
+
+func (e *backendProtocolError) Error() string     { return e.backend.Error() + ": " + e.reason }
+func (e *backendProtocolError) Is(err error) bool { return err == e.backend }
+func (e *backendProtocolError) Unwrap() error     { return e.cause }
+
 // ProtocolReason returns a fixed diagnostic label for ErrProtocol errors, or
 // an empty string for unrelated errors. The label contains no provider data.
 func ProtocolReason(err error) string {

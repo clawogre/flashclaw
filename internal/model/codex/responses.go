@@ -545,15 +545,16 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.backend != "" {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
-				if options.backend == arkPlanBackend {
-					err = fmt.Errorf("invalid or incomplete Ark Agent Plan response: %w", err)
-					return
-				}
 				protocol := ErrLocalProxyProtocol
-				if options.backend == aProxyBackend {
+				switch options.backend {
+				case arkPlanBackend:
+					protocol = ErrArkPlanProtocol
+				case aProxyBackend:
 					protocol = ErrAProxyProtocol
 				}
-				err = fmt.Errorf("%w: %w", protocol, err)
+				err = model.WrapProviderError(err, func(cause error) error {
+					return &backendProtocolError{backend: protocol, reason: reason, cause: cause}
+				})
 			}
 		}()
 	}
@@ -876,7 +877,31 @@ type responseOptions struct {
 	generation          *tracing.Generation
 }
 
-func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
+func (o responseOptions) httpDiagnostic(cause error, resp *http.Response, mediaType string, raw []byte, readErr error) error {
+	const limit = maxJSONResponseBytes
+	data := string(raw)
+	status := resp.StatusCode
+	partial := resp.Header.Get("Content-Range") != ""
+	switch {
+	case status < 400 || status > 599 || partial:
+		// A task receipt, redirect or byte range is not an upstream error.
+		if o.backend != "" {
+			return cause
+		}
+		if readErr != nil {
+			return model.WithProviderDiagnostic(cause, data, readErr, limit)
+		}
+		return model.WithProviderEventDiagnostic(cause, data, "", limit)
+	case isErrorEventStream(mediaType, resp.Header.Get("Content-Type"), data):
+		if readErr != nil || len(raw) > limit {
+			break // Existing diagnostic marks the body as incomplete/oversized.
+		}
+		message := httpStreamErrorMessage(data)
+		if o.backend == "" {
+			return model.WithProviderEventDiagnostic(cause, data, message, limit)
+		}
+		return model.WithProviderStreamOriginal(cause, message, limit)
+	}
 	if o.backend != "" {
 		return model.WithProviderOriginal(cause, data, readErr, limit)
 	}
@@ -905,7 +930,7 @@ func (o responseOptions) streamFailure(cause error, data string, ev streamEvent)
 	}
 	message := streamFailureMessage(ev)
 	if o.backend != "" {
-		return model.WithProviderOriginal(cause, message, nil, maxSSEEventBytes)
+		return model.WithProviderStreamOriginal(cause, message, maxSSEEventBytes)
 	}
 	return model.WithProviderEventDiagnostic(cause, data, message, maxSSEEventBytes)
 }
@@ -933,7 +958,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		options.generation.Interrupted(readErr)
 		withDiagnostic := func(cause error) error {
-			return options.diagnostic(cause, string(raw), readErr, maxJSONResponseBytes)
+			return options.httpDiagnostic(cause, resp, mt, raw, readErr)
 		}
 		if tooLarge || (options.compaction && decodeErr == nil && model.IsContextOverflow(payload.Error.Code, payload.Error.Type)) {
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode))
