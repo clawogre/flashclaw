@@ -16,23 +16,32 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
+// The storage mode is controlled independently of prompt selection so this
+// test only exercises how the session and providers apply the override.
+type incognitoToolsHistory struct {
+	*sqlite.TextHistory
+	incognito bool
+}
+
+func (h *incognitoToolsHistory) SessionPrompt(context.Context, conversation.Key) (string, bool, error) {
+	return "", h.incognito, nil
+}
+
 func TestIncognitoModelRequestsOmitAllTools(t *testing.T) {
 	for _, backend := range []string{"chat-completions", "responses"} {
 		t.Run(backend, func(t *testing.T) {
 			root := t.TempDir()
-			require.NoError(t, os.Mkdir(filepath.Join(root, "prompts"), 0700))
 			skillDir := filepath.Join(root, "skills", "fixture")
 			require.NoError(t, os.MkdirAll(skillDir, 0700))
 			const skillDescription = "private fixture skill description"
 			require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: fixture\ndescription: "+skillDescription+"\n---\n# Fixture\n"), 0600))
 			registry := tools.New(root)
-			_, channels := storetest.Open(t, root, sqlite.WithIncognitoPrompts(root, nil))
+			store, _ := storetest.Open(t, root)
 			key := conversation.Key{ChatID: 42}
 			identity := storetest.TelegramIdentity(key)
 			authorize := func(_ context.Context, candidate sqlite.Identity) error {
@@ -85,12 +94,13 @@ func TestIncognitoModelRequestsOmitAllTools(t *testing.T) {
 				require.NoError(t, err)
 				provider = m.WithTools(registry)
 			}
-			bound, err := channels.Bind(ctx, identity, nil, key, provider, authorize, false)
+			textHistory, err := store.BindTextHistory(ctx, identity, nil, key, authorize, false)
 			require.NoError(t, err)
-			defer bound.Close()
+			history := &incognitoToolsHistory{TextHistory: textHistory}
+			session := conversation.New(provider, history, key)
 			checkRequest := func(incognito bool) {
 				t.Helper()
-				reply, err := bound.Session.Reply(ctx, "hello")
+				reply, err := session.Reply(ctx, "hello")
 				require.NoError(t, err)
 				require.Equal(t, "ok", reply)
 				var wire map[string]json.RawMessage
@@ -121,14 +131,11 @@ func TestIncognitoModelRequestsOmitAllTools(t *testing.T) {
 				assert.Contains(t, string(wire["tools"]), `"name":"do_nothing"`)
 			}
 			checkRequest(false)
-			require.NoError(t, bound.History.ResetIncognito(ctx, key, 0))
-			menu, err := bound.History.IncognitoMenu(ctx, key)
-			require.NoError(t, err)
-			confirmed, err := channels.ChangeIncognito(ctx, identity, authorize, menu.Token, menu.Revision, promptmenu.Confirm)
-			require.NoError(t, err)
-			require.True(t, confirmed.Confirmed)
+			require.NoError(t, session.Reset(ctx))
+			history.incognito = true
 			checkRequest(true)
-			require.NoError(t, bound.Session.Reset(ctx))
+			require.NoError(t, session.Reset(ctx))
+			history.incognito = false
 			checkRequest(false)
 		})
 	}
