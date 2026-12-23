@@ -203,18 +203,23 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 					q.resetStoreFailed = make(map[feishuScope]bool)
 				}
 				q.resetStoreFailed[scope] = true
-				return err
+				event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "incognito_reset_not_saved"))
+				return errors.Join(errIncognitoResetNotSaved, err)
 			}
 			if id == 0 {
 				return nil
 			}
 			in.pendingID, in.pendingNative = id, ""
 		} else if err := journal.Clear(ctx); err != nil {
+			if q.resetStoreFailed[scope] {
+				return errors.Join(errIncognitoResetNotSaved, err)
+			}
 			return err
 		}
 		delete(q.resetStoreFailed, scope)
 	}
-	if !reset && q.resetStoreFailed[scope] {
+	if q.resetStoreFailed[scope] {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "incognito_reset_not_saved"))
 		return errIncognitoResetNotSaved
 	}
 	if reset && l != nil {

@@ -16,6 +16,7 @@ const PageSize = 8
 const Confirm = -1
 const Heading = "无痕会话：选择要加载的提示词，也可以直接确认不加载。"
 const Confirmed = "已进入无痕会话。对话历史照常保留，不提取记忆。"
+const AdmissionRejected = "无痕切换未能保存，这条消息未接收。请重新发送 /new 无痕，等提示词选择菜单出现后，再重发未接收的消息。"
 
 func Requested(command chatcommands.Name, args string) bool {
 	return command == chatcommands.New && args == "无痕"

@@ -16,6 +16,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
@@ -148,4 +149,51 @@ func TestFeishuIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
 	second, ok := restorePendingInput(b.cfg, scope, rows[1])
 	require.True(t, ok)
 	require.Equal(t, "A", second.text)
+}
+
+func TestFeishuIncognitoAdmissionFailureNotifiesAndRecovers(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	_, channels := storetest.Open(t, dir)
+	restoreWrites := storetest.RejectIncognitoResetWrites(t, dir)
+	var notices []string
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), notice: func(_ context.Context, in incoming, content string) error {
+		assert.Equal(t, "oc_private", in.chat)
+		assert.JSONEq(t, plainPost(promptmenu.AdmissionRejected), content)
+		notices = append(notices, in.id)
+		return nil
+	}}
+	dispatched := make(chan incoming, 5)
+	q := newInbox(ctx, b.cfg, func(_ context.Context, in incoming) { dispatched <- in })
+	defer q.close()
+	q.journal = func(scope feishuScope) sqlite.PendingInbox {
+		return channels.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
+	}
+	receiveEvent := b.receiver(q)
+	send := func(id, text string) {
+		t.Helper()
+		evt := questionTextEvent(t, false, "oc_private", id, "", text)
+		_, accepted := accept(b.cfg, evt)
+		require.True(t, accepted)
+		require.NoError(t, receiveEvent(ctx, evt))
+	}
+	send("om_failedreset", "/new 无痕")
+	restoreWrites()
+	send("om_unsaveda", "A")
+	send("om_unsavedb", "B")
+	q.workers.Wait()
+	require.Empty(t, dispatched)
+	assert.Equal(t, []string{"om_failedreset", "om_unsaveda", "om_unsavedb"}, notices)
+	scope := scopeFor(b.cfg, incoming{chat: "oc_private"})
+	rows, err := q.journal(scope).Load(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+
+	send("om_retry", "/new 无痕")
+	send("om_resenta", "resent A")
+	q.workers.Wait()
+	require.Len(t, dispatched, 2)
+	require.True(t, (<-dispatched).incognito)
+	require.Equal(t, "resent A", (<-dispatched).text)
+	assert.Len(t, notices, 3)
 }

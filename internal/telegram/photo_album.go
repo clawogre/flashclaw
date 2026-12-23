@@ -28,6 +28,7 @@ const (
 	inboxLateAlbum
 	inboxStopped
 	inboxStoreFailed
+	inboxIncognitoResetNotSaved
 )
 
 // addAlbumMember is called with the inbox locked. Only the first member

@@ -67,13 +67,16 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 				id, err := q.journal.SaveIncognitoReset(q.lifetime, strconv.Itoa(item.messageID), []byte(item.pendingNative))
 				if err != nil {
 					q.resetStoreFailed = true
-					return inboxStoreFailed
+					return inboxIncognitoResetNotSaved
 				}
 				if id == 0 {
 					return inboxDuplicate
 				}
 				item.pendingID, item.pendingNative = id, ""
 			} else if q.journal.Clear(q.lifetime) != nil {
+				if q.resetStoreFailed {
+					return inboxIncognitoResetNotSaved
+				}
 				return inboxStoreFailed
 			}
 		}
@@ -91,7 +94,7 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		q.recentAlbums = nil
 	}
 	if q.resetStoreFailed && !item.command.OutOfBand() {
-		return inboxStoreFailed
+		return inboxIncognitoResetNotSaved
 	}
 	item.generation = q.generation
 	if item.command.OutOfBand() {

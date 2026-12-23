@@ -2,7 +2,10 @@ package telegram
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-telegram/bot/models"
@@ -78,4 +81,43 @@ func TestTelegramIncognitoAdmissionReplaysBeforeFollowingInput(t *testing.T) {
 	stillPending, err := journal.Load(ctx)
 	require.NoError(t, err)
 	require.Equal(t, rows, stillPending, "replaying a reset does not clear its own journal or A")
+}
+
+func TestTelegramIncognitoAdmissionFailureNotifiesAndRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "prompts"), 0700))
+		_, channels := storetest.Open(t, dir, sqlite.WithIncognitoPrompts(dir, nil))
+		restoreWrites := storetest.RejectIncognitoResetWrites(t, dir)
+		f := startQuestionBotTest(t, channels)
+		defer f.stop()
+		f.push(f.msg("/new 无痕", nil))
+		require.Equal(t, promptmenu.AdmissionRejected, f.expect("sendMessage").Text)
+		restoreWrites()
+		for _, text := range []string{"unsaved A", "unsaved B"} {
+			f.push(f.msg(text, nil))
+			require.Equal(t, promptmenu.AdmissionRejected, f.expect("sendMessage").Text)
+		}
+		require.Empty(t, f.requests, "rejected messages must not enter the old conversation")
+		key := f.key
+		identity := topicIdentity(contextTestBotID, questionTestUser, key)
+		authorize := authorizeTopics(contextTestBotID, questionTestUser, map[int64]bool{key.ChatID: true})
+		journal := channels.PendingInbox(identity, authorize)
+		rows, err := journal.Load(t.Context())
+		require.NoError(t, err)
+		require.Empty(t, rows)
+
+		f.push(f.msg("/new 无痕", nil))
+		menu := f.expect("sendMessage")
+		require.Equal(t, promptmenu.Heading, menu.Text)
+		require.NotNil(t, menu.ReplyMarkup)
+		require.Len(t, menu.ReplyMarkup.InlineKeyboard, 1)
+		token, revision, _, action, ok := promptmenu.Parse(menu.ReplyMarkup.InlineKeyboard[0][0].CallbackData)
+		require.True(t, ok)
+		confirmed, err := channels.ChangeIncognito(t.Context(), identity, authorize, token, revision, action)
+		require.NoError(t, err)
+		require.True(t, confirmed.Confirmed)
+		f.push(f.msg("resent A", nil))
+		f.request("resent A")
+	})
 }

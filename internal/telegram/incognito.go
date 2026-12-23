@@ -23,6 +23,22 @@ func incognitoMarkup(menu sqlite.IncognitoMenu, page int) models.InlineKeyboardM
 	return models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+// Admission notices bypass the model worker, which may still be busy with the
+// old turn. Queue them on the existing outbox without blocking polling.
+func queueIncognitoAdmissionNotice(ctx context.Context, outbox *telegramOutbox, b *bot.Bot, k conversation.Key, sourceID int) error {
+	params := &bot.SendMessageParams{
+		ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.AdmissionRejected,
+		ReplyParameters: &models.ReplyParameters{MessageID: sourceID, AllowSendingWithoutReply: true},
+	}
+	return outbox.enqueue(k.ChatID, &outboxOperation{
+		kind: outboxSendText, ctx: ctx, timeout: sendTimeout,
+		attempt: func(request context.Context) (*models.Message, error) {
+			m, err := b.SendMessage(request, params)
+			return m, confirmSend(k, m, err)
+		},
+	})
+}
+
 func sendIncognitoMenu(ctx context.Context, b *bot.Bot, k conversation.Key, menu sqlite.IncognitoMenu) error {
 	msg, err := sendTelegram(ctx, k.ChatID, outboxSendText, 5*time.Second, b.SendMessage, &bot.SendMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.Heading, ReplyMarkup: incognitoMarkup(menu, 0)})
 	if err != nil {

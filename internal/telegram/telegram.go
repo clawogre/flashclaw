@@ -323,6 +323,14 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		item.update = id
 		outcome := "enqueued"
 		switch worker.queue.admit(item, time.Now()) {
+		case inboxIncognitoResetNotSaved:
+			admit("incognito_reset_not_saved")
+			if item.messageID > 0 {
+				if err := queueIncognitoAdmissionNotice(intake, outbox, b, k, item.messageID); err != nil && intake.Err() == nil {
+					logger.Warn("Telegram incognito admission notice not queued", zap.Int("message_id", item.messageID))
+				}
+			}
+			return
 		case inboxStoreFailed:
 			admit("store_failed")
 			logger.Warn("Telegram pending input not saved")

@@ -26,6 +26,7 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
+	"flashclaw/internal/promptmenu"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -89,7 +90,18 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 				}
 				in.pendingNative = string(snapshot)
 			}
-			return q.submit(ctx, in)
+			err := q.submit(ctx, in)
+			if !errors.Is(err, errIncognitoResetNotSaved) || b.notice == nil {
+				return err
+			}
+			if authErr := b.authorizeIdentity(ctx, feishuIdentity(scopeFor(b.cfg, in))); authErr != nil {
+				return err
+			}
+			// The original message was rejected before dispatch. Acknowledge the
+			// platform event only after giving the user a concrete recovery path.
+			request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+			defer cancel()
+			return b.notice(request, in, plainPost(promptmenu.AdmissionRejected))
 		}
 		if notice.id != "" && b.notices != nil {
 			b.notices.submit(notice)
