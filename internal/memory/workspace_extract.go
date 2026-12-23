@@ -143,8 +143,8 @@ func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) m
 			var metadata struct {
 				ReplyTarget string `json:"reply_target"`
 			}
-			if len(step.Metadata) != 0 {
-				_ = json.Unmarshal(step.Metadata, &metadata)
+			if len(step.Metadata) != 0 && json.Unmarshal(step.Metadata, &metadata) != nil {
+				metadata.ReplyTarget = ""
 			}
 			entry := memoryStep{Kind: step.Kind, Text: step.Body, ReplyTarget: metadata.ReplyTarget}
 			if withImages {
