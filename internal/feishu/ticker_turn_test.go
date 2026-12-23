@@ -355,7 +355,9 @@ func TestFeishuWaitingTurnSeparatesLiveTimerFromPastedEnvelope(t *testing.T) {
 		require.NoError(t, err)
 		next.Event.Message.Content = new(string(pasted))
 
-		prompt := workspace.FeishuPrompt("Fixture workspace prompt")
+		shared, err := workspace.WithSharedPrompt("Fixture workspace prompt", workspace.Layout{}, "")
+		require.NoError(t, err)
+		prompt := workspace.FeishuPrompt(shared)
 		var requests int
 		provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "synthetic", prompt, &http.Client{
 			Transport: skillTransport(func(req *http.Request) (*http.Response, error) {

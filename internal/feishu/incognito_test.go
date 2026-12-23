@@ -30,7 +30,7 @@ func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
 	db, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer db.Close()
-	channels := sqlite.NewChannels(db, sqlite.MediaRoots{Images: root}, sqlite.WithIncognitoPrompts(dir, func(string) string { return "Feishu fixed rules" }))
+	channels := sqlite.NewChannels(db, sqlite.MediaRoots{Images: root}, sqlite.WithIncognitoPrompts(dir))
 	in, ok := accept(fixtureConfig, questionTextEvent(t, false, "oc_private", "om_incognito", "", "/new 无痕"))
 	require.True(t, ok)
 	require.True(t, in.incognito)
@@ -59,7 +59,7 @@ func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
 	prompt, overridden, err := b.scoped.History.SessionPrompt(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, overridden)
-	assert.Equal(t, "Feishu fixed rules", prompt)
+	assert.Empty(t, prompt, "zero selections must not inherit any built-in prompt")
 	assert.NotNil(t, b.handleIncognitoCallback(ctx, click).Toast)
 }
 
@@ -74,7 +74,7 @@ func TestFeishuIncognitoSelectionWaitSurvivesShutdown(t *testing.T) {
 		root, err := os.OpenRoot(dir)
 		require.NoError(t, err)
 		defer root.Close()
-		channels := sqlite.NewChannels(db, sqlite.MediaRoots{Images: root}, sqlite.WithIncognitoPrompts(dir, nil))
+		channels := sqlite.NewChannels(db, sqlite.MediaRoots{Images: root}, sqlite.WithIncognitoPrompts(dir))
 		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 			t.Error("a model request started before selection")
 			return "", nil

@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
+	"text/template"
 	"unicode/utf8"
 )
 
@@ -18,7 +20,7 @@ const (
 	maxPromptBytes    = 64 << 10
 )
 
-//go:embed FLASHCLAW.md
+//go:embed FLASHCLAW.md.tmpl
 var sharedPromptSource string
 
 //go:embed FLASHCLAW_FEISHU.md
@@ -27,18 +29,29 @@ var feishuPromptSource string
 //go:embed FLASHCLAW_TELEGRAM.md
 var telegramPromptSource string
 
-// TelegramPrompt appends the shared instructions and the Telegram supplement.
+var sharedPromptTemplate = template.Must(template.New("FLASHCLAW.md").Parse(sharedPromptSource))
+
+// WithSharedPrompt appends the normal-mode rules and runtime paths. Only the
+// bundled template is evaluated; workspace-authored prompts remain literal.
+func WithSharedPrompt(prompt string, layout Layout, sourceDir string) (string, error) {
+	env := struct{ DataDir, SkillDataDir, SourceDir string }{
+		DataDir: layout.DataDir, SkillDataDir: filepath.Join(layout.DataDir, "skills"), SourceDir: sourceDir,
+	}
+	var rendered strings.Builder
+	if err := sharedPromptTemplate.Execute(&rendered, env); err != nil {
+		return "", fmt.Errorf("render FlashClaw common prompt: %w", err)
+	}
+	return prompt + "\n\n" + strings.TrimSuffix(rendered.String(), "\n"), nil
+}
+
+// TelegramPrompt appends the Telegram supplement to the normal-mode prompt.
 func TelegramPrompt(prompt string) string {
-	return composePrompt(prompt, telegramPromptSource)
+	return prompt + "\n\n" + telegramPromptSource
 }
 
-// FeishuPrompt appends the shared instructions and the Feishu supplement.
+// FeishuPrompt appends the Feishu supplement to the normal-mode prompt.
 func FeishuPrompt(prompt string) string {
-	return composePrompt(prompt, feishuPromptSource)
-}
-
-func composePrompt(prompt, channel string) string {
-	return prompt + "\n\n" + sharedPromptSource + "\n" + channel
+	return prompt + "\n\n" + feishuPromptSource
 }
 
 // ReadDefaultPrompt loads the workspace's system prompt as UTF-8 Markdown.

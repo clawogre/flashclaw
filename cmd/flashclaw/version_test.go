@@ -45,14 +45,14 @@ func TestBotStartupLogsBuildIdentity(t *testing.T) {
 	t.Fatalf("startup log did not contain build identity: %s", logs.String())
 }
 
-func TestInstalledSourceInstructionsRequireMatchingSnapshot(t *testing.T) {
+func TestInstalledSourceDirRequireMatchingSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	require.Empty(t, installedSourceInstructions(dir, commit))
+	require.Empty(t, installedSourceDir(dir, commit))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "source.commit"), []byte(commit+"\n"), 0o644))
-	require.Empty(t, installedSourceInstructions(dir, commit))
+	require.Empty(t, installedSourceDir(dir, commit))
 	source := filepath.Join(dir, "source")
 	require.NoError(t, os.Mkdir(source, 0o755))
-	require.Contains(t, installedSourceInstructions(dir, commit), source)
-	require.Empty(t, installedSourceInstructions(dir, strings.Repeat("a", 40)))
+	require.Equal(t, source, installedSourceDir(dir, commit))
+	require.Empty(t, installedSourceDir(dir, strings.Repeat("a", 40)))
 }
