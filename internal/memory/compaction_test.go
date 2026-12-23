@@ -240,7 +240,15 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 				require.Len(t, input.Turns, pageSize+1)
 				require.Equal(t, memoryTurn{ID: first, User: oldBody, ImageIDs: []string{initial}}, input.Turns[0])
 				require.Empty(t, input.Turns[1].ImageIDs)
-				require.Equal(t, memoryTurn{ID: last, User: caption, ImageIDs: []string{initial}, RetrievedImageIDs: []string{retrieved, initial}, New: true}, input.Turns[pageSize])
+				require.Equal(t, memoryTurn{ID: last, ImageIDs: []string{initial}, RetrievedImageIDs: []string{retrieved, initial}, New: true, Steps: []memoryStep{
+					{Kind: "input", Text: caption, ImageIDs: []string{initial}},
+					{Kind: "tool_round", Calls: []memoryToolCall{
+						{Name: "get_image", Arguments: "{}", Result: new(conversation.ImageToolResult(retrieved)), ImageIDs: []string{retrieved}},
+						{Name: "read_file", Arguments: "{}", Result: new(literal)},
+						{Name: "get_image", Arguments: "{}", Result: new(conversation.ImageToolResult(initial)), ImageIDs: []string{initial}},
+						{Name: "get_image", Arguments: "{}"},
+					}},
+				}}, input.Turns[pageSize])
 				require.Equal(t, []string{initial, initial, retrieved, initial}, ids)
 				_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, counted), payload, ids)
 				if err != nil {
