@@ -1,6 +1,7 @@
 package turnprogress
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -64,8 +65,8 @@ func closePreviewInline(line string) string {
 			tail.WriteByte('\\')
 		}
 	}
-	for i := len(open) - 1; i >= 0; i-- {
-		tail.WriteString(strings.Repeat(string(open[i].mark), open[i].width))
+	for _, o := range slices.Backward(open) {
+		tail.WriteString(strings.Repeat(string(o.mark), o.width))
 	}
 	return body + tail.String() + line[len(body):]
 }
