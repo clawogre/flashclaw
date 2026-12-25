@@ -263,6 +263,24 @@ func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
 	require.Equal(t, 42, origin)
 	require.Equal(t, 1, pending)
 
+	// The database guards forward progress, not product policy. Keep the
+	// actual timer creation API strict even when the backing table is relaxed.
+	const probe = `INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at)
+		VALUES (1,'constraint-probe','fixture',?,0)`
+	for _, interval := range []time.Duration{time.Second, 31 * 24 * time.Hour} {
+		_, err := store.db.ExecContext(ctx, probe, int64(interval))
+		require.NoError(t, err)
+		_, err = store.db.ExecContext(ctx, `DELETE FROM session_tickers WHERE name='constraint-probe'`)
+		require.NoError(t, err)
+		minutes, seconds := conversation.NewTickerInterval(interval)
+		require.ErrorContains(t, store.SetTicker(ctx, scope, conversation.Ticker{Name: "constraint-probe", Description: "fixture",
+			IntervalMinutes: minutes, IntervalSeconds: seconds, NextAt: time.Unix(600, 0)}), "invalid ticker plan")
+	}
+	for _, interval := range []int64{0, -1} {
+		_, err := store.db.ExecContext(ctx, probe, interval)
+		require.ErrorContains(t, err, "CHECK constraint failed")
+	}
+
 	due := time.Unix(600, 0).UTC()
 	require.NoError(t, store.SetTicker(ctx, scope, conversation.Ticker{Name: "seconds", Description: "second-scale fixture", IntervalSeconds: 30, NextAt: due}))
 	for _, tc := range []struct {
@@ -283,4 +301,32 @@ func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
 			require.Equal(t, due.Add(time.Minute), plan.NextAt)
 		}
 	}
+
+	// An old binary cannot just open the forward-migrated database. The
+	// explicit Down migration must leave incompatible plans untouched.
+	require.Error(t, prepareSchema(ctx, store.db, prior, path, false))
+	source, err := fs.Sub(workspaceMigrations, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, source, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.Down(ctx)
+	require.ErrorContains(t, err, "CHECK constraint failed")
+	current, _, err := provider.GetVersions(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 14, current)
+	var stillStored int64
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT interval_ns FROM session_tickers WHERE name='seconds'`).Scan(&stillStored))
+	require.EqualValues(t, 30*time.Second, stillStored)
+
+	// This fixture explicitly removes the incompatible plan; do not do this
+	// implicitly in a migration or use a real workspace database in the test.
+	_, err = store.db.ExecContext(ctx, `DELETE FROM session_tickers WHERE name='seconds'`)
+	require.NoError(t, err)
+	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	require.NoError(t, prepareSchema(ctx, store.db, prior, path, false))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT origin_turn_id FROM session_tickers WHERE name='legacy'`).Scan(&origin))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*) FROM ticker_events WHERE ticker_name='legacy' AND origin_turn_id=42`).Scan(&pending))
+	require.Equal(t, 42, origin)
+	require.Equal(t, 1, pending)
 }

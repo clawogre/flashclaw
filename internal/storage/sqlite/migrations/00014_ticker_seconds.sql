@@ -3,7 +3,7 @@ CREATE TABLE session_tickers_new (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id),
     name TEXT NOT NULL CHECK (name <> ''),
     description TEXT NOT NULL CHECK (description <> ''),
-    interval_ns INTEGER NOT NULL CHECK (interval_ns BETWEEN 30000000000 AND 2592000000000000 AND interval_ns % 1000000000 = 0),
+    interval_ns INTEGER NOT NULL CHECK (interval_ns > 0),
     next_at INTEGER NOT NULL,
     expires_at INTEGER,
     command TEXT,

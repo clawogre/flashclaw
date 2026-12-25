@@ -59,12 +59,12 @@ func NewTickerInterval(interval time.Duration) (minutes, seconds int) {
 // Interval returns zero for invalid or conflicting plan fields.
 func (t Ticker) Interval() time.Duration {
 	if t.IntervalSeconds != 0 {
-		if t.IntervalMinutes != 0 || t.IntervalSeconds < 0 || t.IntervalSeconds > int(MaxTickerInterval/time.Second) {
+		if t.IntervalMinutes != 0 || t.IntervalSeconds < 0 || int64(t.IntervalSeconds) > math.MaxInt64/int64(time.Second) {
 			return 0
 		}
 		return time.Duration(t.IntervalSeconds) * time.Second
 	}
-	if t.IntervalMinutes < 0 || t.IntervalMinutes > int(MaxTickerInterval/time.Minute) {
+	if t.IntervalMinutes < 0 || int64(t.IntervalMinutes) > math.MaxInt64/int64(time.Minute) {
 		return 0
 	}
 	return time.Duration(t.IntervalMinutes) * time.Minute
