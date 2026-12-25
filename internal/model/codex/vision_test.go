@@ -284,7 +284,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	}
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			var calls, size, toolOnCall int
+			var calls, size, toolOnCall, wireImageCount int
 			var reject, reportVision bool
 			var progress []string
 			core, logs := observer.New(zap.WarnLevel)
@@ -296,6 +296,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				size = len(data)
+				wireImageCount = bytes.Count(data, []byte("data:image/"))
 				if reportVision {
 					assert.Contains(t, string(data), `"summary":"auto"`)
 					if calls == toolOnCall {
@@ -391,24 +392,19 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					require.Equal(t, before+2, calls, "local overflow must not POST")
 				})
 			}
-			t.Run("combined tokens", func(t *testing.T) {
+			t.Run("combined token estimate does not reject images", func(t *testing.T) {
 				setLimit(0)
 				before := calls
-				ctx := summaryCtx
-				text := strings.Repeat("123", 196_000)
-				one := []conversation.Message{{Role: "user", ImageIDs: []string{largeID}, Content: text}}
-				if _, err := provider.Complete(ctx, one); err != nil || calls != before+1 {
-					t.Fatalf("one image and text should fit, regardless of Base64 size: %v", err)
-				}
-				two := append(one, conversation.Message{Role: "user", ImageIDs: []string{largeID}})
-				var overflow *model.LocalImageTokenOverflow
-				_, err := provider.Complete(ctx, two)
-				require.ErrorAs(t, err, &overflow, "both image occurrences must count toward the budget")
-				require.Equal(t, before+1, calls, "local overflow must not POST")
+				messages := []conversation.Message{{Role: "user", ImageIDs: []string{largeID, largeID}, Content: strings.Repeat("雪", 201_000)}}
+				_, err := provider.Complete(summaryCtx, messages)
+				require.NoError(t, err)
+				require.Equal(t, before+1, calls)
+				require.Equal(t, 2, wireImageCount, "send both image parts")
 				plain := []conversation.Message{{Role: "user", Content: strings.Repeat("雪", 201_000) + " image://" + largeID}}
-				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+2 {
-					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
-				}
+				_, err = provider.Complete(summaryCtx, plain)
+				require.NoError(t, err)
+				require.Equal(t, before+2, calls)
+				require.Zero(t, wireImageCount)
 			})
 			if backend == "codex" {
 				t.Run("reasoning around retrieved image", func(t *testing.T) {
@@ -640,7 +636,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	}
 }
 
-func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
+func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 512, 512))))
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
@@ -732,83 +728,26 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 2, calls, "unknown text model must still send ordinary requests")
 
-			setBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: 100_000})
-			_, err = provider.Complete(imageCtx, messages)
-			require.NoError(t, err)
-			require.Equal(t, 3, calls, "explicit estimate should allow one image")
+			setBudget(model.ImageRequestBudget{ChatTokenBudget: 1, UnknownModelTokensPerImage: 249_000})
 			two := []conversation.Message{{Role: "user", ImageIDs: []string{id, id}}}
-			var overflow *model.LocalImageTokenOverflow
-			if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != 3 {
-				t.Fatalf("duplicate parts did not each consume the explicit estimate: %v", err)
-			}
-			setBudget(model.ImageRequestBudget{})
+			_, err = provider.Complete(ctx, two)
+			require.NoError(t, err)
+			require.Equal(t, 3, calls, "image estimates do not gate chat requests")
 			toolAt = 4
 			if _, err := provider.Complete(ctx, messages); err != nil || calls != 5 {
-				t.Fatalf("get_image continuation did not use the fallback: %v", err)
+				t.Fatalf("get_image continuation did not reach the upstream: %v", err)
 			}
 			if got, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || got != "fixture answer" || calls != 6 {
-				t.Fatalf("compaction failed without an image estimate: %q, %v", got, err)
+				t.Fatalf("compaction failed: %q, %v", got, err)
 			}
 			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 7 {
-				t.Fatalf("daily extraction failed without an image estimate: %q, %v", got, err)
+				t.Fatalf("daily extraction failed: %q, %v", got, err)
 			}
-			setBudget(model.ImageRequestBudget{ChatTokenBudget: 400_000, UnknownModelTokensPerImage: 249_000})
-			_, err = provider.Complete(imageCtx, messages)
-			require.NoError(t, err)
-			require.Equal(t, 8, calls, "a roughly 250k image request should reach the upstream")
-			_, err = provider.Complete(ctx, two)
-			require.ErrorAs(t, err, &overflow)
-			require.Equal(t, 8, calls, "a request exceeding 400k should be rejected locally")
 		})
 	}
 }
 
-func TestCodexImageEstimateModel(t *testing.T) {
-	for _, profile := range []struct{ alias, parent string }{
-		{"gpt-6.1-terra", "gpt-5.6-terra"},
-		{"gpt-6.1-sol", "gpt-5.6-sol"},
-		{"gpt-6-sol", "gpt-5.6-sol"},
-		{"gpt-6-luna", "gpt-5.6-luna"},
-	} {
-		t.Run(profile.alias, func(t *testing.T) {
-			name := imageEstimateModel(profile.alias)
-			if name != profile.parent {
-				t.Fatalf("estimate profile = %q, want %q", name, profile.parent)
-			}
-			for _, tc := range []struct {
-				detail       string
-				w, h, tokens int
-				wantErr      error
-			}{
-				{"low", 4096, 512, 39, nil},
-				{"high", 4096, 512, 615, nil},
-				{"auto", 4096, 512, 2458, nil},
-				{"", 32, 33, 3, nil},
-				{"original", 8192, 8192, 0, vision.ErrExcessImagePatches},
-				{"invalid", 128, 64, 0, vision.ErrUnsupportedDetail},
-			} {
-				got, err := vision.EstimateTokens(name, tc.detail, tc.w, tc.h)
-				if got != tc.tokens || !errors.Is(err, tc.wantErr) {
-					t.Errorf("%q %dx%d: got %d, %v; want %d, %v", tc.detail, tc.w, tc.h, got, err, tc.tokens, tc.wantErr)
-				}
-			}
-			for _, variant := range []string{
-				strings.ToUpper(profile.alias), profile.alias + "-preview", "codex-" + profile.alias,
-			} {
-				if got := imageEstimateModel(variant); got != variant {
-					t.Errorf("variant %q mapped to %q", variant, got)
-				}
-			}
-		})
-	}
-	for _, name := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-4o", "unknown"} {
-		if got := imageEstimateModel(name); got != name {
-			t.Errorf("%q mapped to %q", name, got)
-		}
-	}
-}
-
-func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
+func TestCodexVisionPreservesModelIDsOnWire(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 64, 32))))
 	ctx := t.Context()
@@ -869,7 +808,7 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 				_, err = p.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id})
 			}
 			if err != nil || calls != 1 {
-				t.Fatalf("request with fixed fallback disabled: calls = %d, err = %v", calls, err)
+				t.Fatalf("vision request: calls = %d, err = %v", calls, err)
 			}
 		})
 	}

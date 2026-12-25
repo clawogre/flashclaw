@@ -263,11 +263,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", err
 		}
 		input.Messages[0].Content = &prompt
-		encodeBatch := func() ([]byte, error) { return input.encodeInference("model.complete", imageParts) }
+		encodeBatch := func() ([]byte, error) { return input.encode() }
 		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
 			candidate := input
 			candidate.Messages = append(candidate.Messages, openAIMessage{Role: "user", Content: &text})
-			_, err := candidate.encodeInference("model.complete", imageParts)
+			_, err := candidate.encode()
 			if IsLocalImageOverflow(err) || errors.Is(err, errOpenAIToolRequestTooLarge) || errors.Is(err, errGeminiRequestTooLarge) {
 				return conversation.TickerRequestOverBudget(err)
 			}
@@ -399,7 +399,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 			input.setImages(index, message.Content, imageParts[i+1])
 		}
 	}
-	body, err := input.encodeInference(operation, imageParts)
+	body, err := input.encodeSummary(operation, imageParts)
 	if err != nil {
 		if IsLocalImageOverflow(err) {
 			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
@@ -557,16 +557,14 @@ func (r openAIRequest) requestLimit(hasImages bool) int {
 	return maxToolRequestBytes
 }
 
-func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
+func (r openAIRequest) encodeSummary(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
 	if IsUnboundedSummaryInput(operation) && (!r.gemini || len(parts) == 0) {
 		return r.marshalWireRequest()
 	}
-	if len(parts) != 0 && !IsBackgroundMemory(operation) {
+	if r.gemini && len(parts) != 0 && operation == "model.compaction" {
+		// Native Gemini compaction retains its existing visual checks.
 		budget := r.imageBudget
-		if operation == "model.compaction" {
-			// Native Gemini compaction retains its existing visual checks.
-			budget.ChatTokenBudget = 0
-		}
+		budget.ChatTokenBudget = 0
 		if err := budget.CheckImageTokens(r.Model, parts, r.wireRequest(false), r.textCounter); err != nil {
 			return nil, err
 		}

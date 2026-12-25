@@ -239,7 +239,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	encode := func() ([]byte, error) {
 		req["input"] = input
-		return m.encodeInference(req, "model.complete", input, imageParts)
+		return m.encodeRequest(req, len(imageParts) != 0)
 	}
 	firstRequest := true
 	requestLogCtx := servicelog.WithRequest(ctx)
@@ -257,7 +257,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			candidate := append(input, userInput(text))
 			request := maps.Clone(req)
 			request["input"] = candidate
-			_, err := m.encodeInference(request, "model.complete", candidate, imageParts)
+			_, err := m.encodeRequest(request, len(imageParts) != 0)
 			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
 				return conversation.TickerRequestOverBudget(err)
 			}
@@ -440,58 +440,6 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 }
 
 var errCodexRequestTooLarge = errors.New("request exceeds the Codex size limit")
-
-// imageEstimateModel selects a provisional profile for local Codex image budgets.
-func imageEstimateModel(name string) string {
-	switch name {
-	case "gpt-6.1-terra":
-		return "gpt-5.6-terra"
-	case "gpt-6.1-sol", "gpt-6-sol":
-		return "gpt-5.6-sol"
-	case "gpt-6-luna":
-		return "gpt-5.6-luna"
-	default:
-		return name
-	}
-}
-
-func (m *Model) encodeInference(req map[string]any, operation string, input []any, parts map[int][]vision.ModelImage) ([]byte, error) {
-	if model.IsUnboundedSummaryInput(operation) {
-		return marshalRequest(req)
-	}
-	if len(parts) != 0 {
-		textRequest := maps.Clone(req)
-		textInput := slices.Clone(input)
-		for i, item := range textInput {
-			switch item := item.(type) {
-			case inputItem:
-				if len(parts[i]) != 0 {
-					item.Content = slices.Clone(item.Content)
-					for j, content := range item.Content {
-						if content["type"] == "input_image" {
-							part := maps.Clone(content)
-							part["image_url"] = ""
-							item.Content[j] = part
-						}
-					}
-					textInput[i] = item
-				}
-			case responseItem:
-				// The opaque encrypted reasoning state is carried unchanged
-				// on the wire, but cannot be estimated as natural-language text.
-				if item.Type == "reasoning" {
-					item.EncryptedContent = ""
-					textInput[i] = item
-				}
-			}
-		}
-		textRequest["input"] = textInput
-		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), parts, textRequest, m.TextCounter()); err != nil {
-			return nil, err
-		}
-	}
-	return m.encodeRequest(req, len(parts) != 0)
-}
 
 func marshalRequest(req map[string]any) ([]byte, error) {
 	b, err := json.Marshal(req)

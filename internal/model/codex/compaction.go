@@ -72,7 +72,12 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
 	imageCount := model.ImagePartCount(imageParts)
-	body, err := m.encodeInference(req, operation, input, imageParts)
+	var body []byte
+	if model.IsUnboundedSummaryInput(operation) {
+		body, err = marshalRequest(req)
+	} else {
+		body, err = m.encodeRequest(req, len(imageParts) != 0)
+	}
 	if errors.Is(err, errCodexRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
 	}

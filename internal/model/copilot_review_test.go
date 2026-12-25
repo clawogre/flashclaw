@@ -260,7 +260,7 @@ func TestCopilotLargeMemoryStreamAndChatLimit(t *testing.T) {
 	}
 }
 
-func TestCopilotConfiguredVisualChatBudget(t *testing.T) {
+func TestCopilotVisualChatIgnoresLocalTokenEstimate(t *testing.T) {
 	var pixels bytes.Buffer
 	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(&pixels)
@@ -282,14 +282,9 @@ func TestCopilotConfiguredVisualChatBudget(t *testing.T) {
 		return transport.RoundTrip(r)
 	})
 	adapter := session.NewModel("gpt-fixture", "").WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
-	counted := int64(249_000)
-	adapter.textCounter = func(string) (int64, bool) { return counted, true }
+	adapter.textCounter = func(string) (int64, bool) { return 400_001, true }
 	messages := []conversation.Message{{Role: "user", Content: "fixture photo"}}
 	_, err = adapter.Complete(ctx, messages)
 	require.NoError(t, err)
-	counted = 400_001
-	_, err = adapter.Complete(ctx, messages)
-	var overflow *LocalImageTokenOverflow
-	require.ErrorAs(t, err, &overflow)
 	require.Equal(t, 1, calls)
 }
