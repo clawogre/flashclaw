@@ -42,7 +42,7 @@ func TestReportReasoningChoosesOncePerRequest(t *testing.T) {
 	ReportReasoning(ctx, "\n ", "\t\u2029 ")
 	ReportReasoning(ctx, "", "\r\n下一次请求\n后续内容")
 
-	want := []string{summary, long, "下一次请求"}
+	want := []string{summary, long + "…", "下一次请求"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("entries = %q, want %q", got, want)
 	}

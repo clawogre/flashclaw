@@ -55,8 +55,12 @@ func NormalizeReasoningLines(text string) string {
 	return reasoningLineBreaks.Replace(text)
 }
 
-// ReasoningLine collects the first non-blank line, even when split across
-// transport events. Keep no more than the 100 code points needed for progress.
+// ReasoningPreviewRunes is the maximum number of original code points shown.
+const ReasoningPreviewRunes = 100
+
+// ReasoningLine captures a bounded first non-blank line across transport
+// events. On overflow it keeps an ellipsis as a signal for the shared preview
+// formatter, without forwarding any original text past the limit.
 type ReasoningLine struct {
 	buf   strings.Builder
 	count int
@@ -76,12 +80,13 @@ func (l *ReasoningLine) Append(chunk string) {
 			l.done = true
 			return
 		}
-		l.buf.WriteRune(r)
-		l.count++
-		if l.count == 100 {
+		if l.count == ReasoningPreviewRunes {
+			l.buf.WriteRune('…')
 			l.done = true
 			return
 		}
+		l.buf.WriteRune(r)
+		l.count++
 	}
 }
 func (l *ReasoningLine) String() string { return strings.TrimSpace(l.buf.String()) }

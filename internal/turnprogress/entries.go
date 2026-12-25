@@ -56,13 +56,10 @@ func SummaryEntry(text string) string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		count, cut := 0, 0
+		count := 0
 		for i := range line {
-			if count == 99 {
-				cut = i
-			}
-			if count == 100 {
-				return summaryPrefix + line[:cut] + "…"
+			if count == conversation.ReasoningPreviewRunes {
+				return summaryPrefix + closePreviewInline(line[:i]) + "…"
 			}
 			count++
 		}
