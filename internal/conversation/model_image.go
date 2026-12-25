@@ -4,6 +4,7 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -66,8 +67,11 @@ func ParseImageToolArguments(args string) (string, error) {
 	var input struct {
 		ID string `json:"image_id"`
 	}
-	if jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil || !vision.IsID(input.ID) {
-		return "", vision.ErrInvalidID
+	if jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil {
+		return "", fmt.Errorf("get_image: expected a JSON object with a string image_id: %w", vision.ErrInvalidID)
+	}
+	if !vision.IsID(input.ID) {
+		return "", fmt.Errorf("get_image: %w: %.128q; pass the bare ID (40 lowercase hexadecimal characters followed by .jpg, .png, .gif or .webp), without image://; for a local file call import_image first", vision.ErrInvalidID, input.ID)
 	}
 	return input.ID, nil
 }
