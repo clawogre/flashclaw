@@ -197,7 +197,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(ws, "media", "outbound", name), []byte(data), 0o600))
 	}
 	var batch atomic.Bool
-	var getFiles, downloads, uploads atomic.Int32
+	var getFiles, downloads, uploads, rejectedCalls atomic.Int32
 	replies := make(chan string, 3)
 	notices := make(chan string, 3)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +261,17 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 					Markdown string `json:"markdown"`
 				}
 				assert.NoError(t, json.Unmarshal([]byte(r.FormValue("rich_message")), &wire))
+				if strings.HasPrefix(wire.Markdown, "> ") {
+					assert.Regexp(t, "^> `[0-9]{2}:[0-9]{2}:[0-9]{2}` ❌ send\\\\_telegram\\\\_media `\\{\\}`$", wire.Markdown)
+					assert.Contains(t, []string{"", "43"}, thread)
+					rejectedCalls.Add(1)
+					message := models.Message{ID: 99}
+					if thread == "43" {
+						message.MessageThreadID = 43
+					}
+					telegramOK(w, message)
+					return
+				}
 				if thread == "42" {
 					assert.True(t, strings.HasPrefix(wire.Markdown, "received\n\n![Photo](tg://photo?id="))
 					if assert.Len(t, r.MultipartForm.File, 1) {
@@ -408,6 +419,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		calls.Load() != 3 || getFiles.Load() != 3 || downloads.Load() != 3 || uploads.Load() != 1 {
 		t.Fatalf("wrong routing/replay: threads=%v warnings=%v model=%d getFile=%d GET=%d upload=%d", seen, warned, calls.Load(), getFiles.Load(), downloads.Load(), uploads.Load())
 	}
+	assert.EqualValues(t, 2, rejectedCalls.Load())
 	for _, thread := range []int{0, 42, 43} {
 		key := conversation.Key{ChatID: chatID, ThreadID: thread}
 		scoped := bindTestTopic(t, channels, userID, key)

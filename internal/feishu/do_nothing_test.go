@@ -222,6 +222,12 @@ func TestFeishuDoNothing(t *testing.T) {
 					assert.Equal(t, 2, requests)
 					require.Len(t, posts, 1)
 					assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, posts[0])
+					require.Len(t, creates, 1)
+					markdown, ok := checkProgressCardBody(t, creates[0])
+					require.True(t, ok)
+					assert.Equal(t, "`08:00:00` ❌ do\\_nothing `"+args+"`", markdown)
+					assert.Empty(t, patches)
+					return
 				case scenario.waitForFollowUp:
 					require.Equal(t, 2, requests)
 					in, ok := accept(cfg, event)
@@ -243,7 +249,7 @@ func TestFeishuDoNothing(t *testing.T) {
 				if !scenario.invalid {
 					assert.Empty(t, posts)
 				}
-				if scenario.invalid || scenario.unauthorized || scenario.noCards {
+				if scenario.unauthorized || scenario.noCards {
 					assert.Empty(t, creates)
 					assert.Empty(t, patches)
 					return

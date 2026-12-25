@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -158,7 +159,10 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.Equal(t, 1, replies)
 			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobProgressName(finished.Name)+"」")
 			assert.NotContains(t, progress, finished.Stdout)
-			assert.NotContains(t, progress, finished.ID)
+			assert.Contains(t, progress, "❌ exec\\_shell `{}`")
+			badQuery := fmt.Sprintf("❌ query\\_shell `"+`{"id":%q,"scope":{}}`+"`", finished.ID)
+			assert.Contains(t, progress, badQuery)
+			assert.NotContains(t, strings.ReplaceAll(progress, badQuery, ""), finished.ID)
 
 			for _, job := range []conversation.ShellJob{finished, running} {
 				got, err := jobs.ReadShellJob(ctx, jobScope, job.ID)
