@@ -436,6 +436,7 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 		return openAIChoice{}, errGeminiStream
 	}
 	if requiresSignature && len(calls) > 0 && !firstSigned {
+		rejectCall(calls[0].Function.Name, calls[0].Function.Arguments)
 		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	var choice openAIChoice

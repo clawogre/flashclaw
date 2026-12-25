@@ -13,6 +13,9 @@ import (
 type readerFunc func(context.Context, string) (string, error)
 
 func (f readerFunc) PrepareRead(ctx context.Context, uri string) (bool, func() (string, error), error) {
+	if !strings.HasPrefix(uri, "viking://") {
+		return false, nil, errors.New("expected a Viking URI")
+	}
 	if uri == "viking://resources/missing" {
 		return false, nil, errors.New("missing")
 	}
@@ -88,4 +91,32 @@ func TestReadMemoryActivityBoundsPreviewNotReads(t *testing.T) {
 	require.Equal(t, uris, reads)
 	require.Len(t, details, 1)
 	require.Equal(t, strings.Repeat("x", 50)+"…"+strings.Repeat("x", 50-utf8.RuneCountInString(last))+last+",b.md,c.md,d.md", details[0])
+}
+
+func TestReadMemoryReportsInvalidURIsOnce(t *testing.T) {
+	var readURIs []string
+	r := New(t.TempDir()).WithMemoryReader(readerFunc(func(_ context.Context, uri string) (string, error) {
+		readURIs = append(readURIs, uri)
+		if uri == "viking://resources/unavailable.md" {
+			return "", errors.New("fixture network error")
+		}
+		return "fixture text", nil
+	}))
+	var reports [][2]string
+	ctx := WithInvalidToolCallSink(t.Context(), func(name, args string) {
+		reports = append(reports, [2]string{name, args})
+	})
+	turn := ForTurn(WithTelegramTurn(ctx), r)
+	const mixed = `{"uris":["notes/a.md","viking://resources/ok.md","notes/b.md"]}`
+	result := turn.Execute(ctx, "read_memory", mixed)
+	require.JSONEq(t, `[
+		{"uri":"notes/a.md","error":"expected a Viking URI"},
+		{"uri":"viking://resources/ok.md","text":"fixture text"},
+		{"uri":"notes/b.md","error":"expected a Viking URI"}
+	]`, result.Output)
+	require.Equal(t, [][2]string{{"read_memory", mixed}}, reports)
+	result = turn.Execute(ctx, "read_memory", `{"uris":["viking://resources/unavailable.md"]}`)
+	require.JSONEq(t, `[{"uri":"viking://resources/unavailable.md","error":"fixture network error"}]`, result.Output)
+	require.Len(t, reports, 1)
+	require.Equal(t, []string{"viking://resources/ok.md", "viking://resources/unavailable.md"}, readURIs)
 }

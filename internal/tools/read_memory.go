@@ -39,11 +39,13 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 		reads := make([]func() (string, error), len(a.URIs))
 		const maxPreviewBytes = 1024
 		var preview strings.Builder
+		invalidURI := false
 		for i, uri := range a.URIs {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			out[i].URI = uri
+			invalidURI = invalidURI || !strings.HasPrefix(uri, "viking://")
 			dir, read, err := r.memory.PrepareRead(ctx, uri)
 			if err != nil {
 				out[i].Error = err.Error()
@@ -59,6 +61,9 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 					preview.WriteString(",…")
 				}
 			}
+		}
+		if invalidURI {
+			reportInvalidArguments(ctx)
 		}
 		reportActivity(ctx, readMemoryDefinition.Name, preview.String())
 		for i, read := range reads {

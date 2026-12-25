@@ -269,6 +269,9 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 			ID string `json:"id"`
 		}
 		return TurnResult{Output: invoke(ctx, args, func(a input) (any, error) {
+			if !generatedid.ValidJob(a.ID) {
+				reportInvalidArguments(ctx)
+			}
 			servicelog.Debug(ctx, "shell job query started", zap.String("job_id", a.ID))
 			job, err := read(ctx, a.ID)
 			servicelog.Debug(ctx, "shell job query finished", shellJobFields(a.ID, job, err)...)

@@ -483,3 +483,27 @@ func TestOpenAIRejectedToolCallReportsBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIMalformedToolFieldsReportOnlyRejectedItem(t *testing.T) {
+	for _, tc := range []struct{ name, id, wireArgs, wantArgs string }{
+		{"object instead of string arguments", `"bad"`, `{"x":1}`, `{"x":1}`},
+		{"number instead of string ID", `17`, `"{\"x\":2}"`, `{"x":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			good, err := json.Marshal(fakeOpenAICall("valid", `{}`))
+			require.NoError(t, err)
+			body := fmt.Sprintf(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[%s,{"id":%s,"type":"function","function":{"name":"lookup","arguments":%s}}]}}]}`, good, tc.id, tc.wireArgs)
+			p, _ := newMockOpenAI(t, func(int, openAIRequest) string { return body })
+			stub := &openAIToolStub{}
+			p.tools = stub
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
+				reports = append(reports, [2]string{name, args})
+			})
+			_, err = p.Complete(ctx, nil)
+			require.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			assert.Empty(t, stub.calls)
+			assert.Equal(t, [][2]string{{"lookup", tc.wantArgs}}, reports)
+		})
+	}
+}
