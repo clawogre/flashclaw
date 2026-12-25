@@ -119,6 +119,11 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 			}
 
 			var requests, lookups, pixels, replies, notices int
+			var wireOutput string
+			answer := "Center RGB is 89,114,217"
+			if tc.foreign != "" {
+				answer = "Unable to read the requested image"
+			}
 			main, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture-main", "synthetic", "Describe the center pixel.",
 				&http.Client{Transport: imageTestTransport(func(r *http.Request) (*http.Response, error) {
 					requests++
@@ -137,7 +142,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						return nil, err
 					}
-					answer := "Text reply"
+					replyText := "Unable to read the requested image"
 					if assert.Len(t, req.Tools, 5) {
 						assert.Equal(t, "query_shell", req.Tools[0].Function.Name)
 						assert.Equal(t, "do_nothing", req.Tools[1].Function.Name)
@@ -154,7 +159,10 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					}
 					for _, message := range req.Messages {
 						if message.Role == "tool" {
-							assert.Equal(t, fmt.Sprintf("%q", conversation.ImageToolResult(requested)), string(message.Content))
+							assert.NoError(t, json.Unmarshal(message.Content, &wireOutput))
+							if tc.foreign == "" {
+								assert.Equal(t, conversation.ImageToolResult(requested), wireOutput)
+							}
 						}
 						var parts []struct {
 							Type string
@@ -180,14 +188,14 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 								return nil, err
 							}
 							if assert.Equal(t, center, color.NRGBAModel.Convert(decoded.At(1, 1))) {
-								answer = "Center RGB is 89,114,217"
+								replyText = "Center RGB is 89,114,217"
 							}
 							assert.Equal(t, "user", message.Role)
 							assert.Contains(t, string(message.Content), conversation.ImageToolLabel(requested))
 							pixels++
 						}
 					}
-					return imageLookupResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, answer)), nil
+					return imageLookupResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, replyText)), nil
 				})})
 			require.NoError(t, err)
 
@@ -196,7 +204,6 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					replies++
 					assert.Equal(t, scope.ChatID, in.chat)
 					assert.Equal(t, "om_first", in.id)
-					answer := "Center RGB is 89,114,217"
 					assert.Equal(t, richText(answer), post)
 					return nil
 				},
@@ -221,11 +228,11 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				_, err := session.Images.Get(ctx, requested)
 				require.NoError(t, err)
 			case tc.foreign != "":
-				assert.Equal(t, 1, requests)
+				assert.Equal(t, 2, requests)
 				assert.Equal(t, 1, lookups)
-				assert.Zero(t, replies)
+				assert.Equal(t, 1, replies)
 				assert.Zero(t, pixels)
-				assert.Equal(t, 1, notices)
+				assert.Zero(t, notices)
 				turns, err := session.History.OldestTurns(ctx, session.Key, 0, math.MaxInt64, 10)
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
@@ -238,7 +245,13 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				if tc.foreign == "path" {
 					expected = vision.ErrInvalidID
 				}
-				assert.JSONEq(t, fmt.Sprintf(`{"error":%q}`, expected.Error()), *result)
+				assert.Equal(t, wireOutput, *result)
+				var failure struct{ Error string }
+				require.NoError(t, json.Unmarshal([]byte(wireOutput), &failure))
+				assert.Contains(t, failure.Error, expected.Error())
+				if tc.foreign == "path" {
+					assert.Contains(t, failure.Error, "import_image")
+				}
 			case tc.unavailable:
 				assert.Zero(t, requests)
 				assert.Zero(t, lookups)
