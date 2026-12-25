@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/vision"
@@ -34,20 +35,25 @@ func (i *RetrievedImage) Label() string { return conversation.ImageToolLabel(i.I
 func retrieveImage(ctx context.Context, store vision.Storage, args string) TurnResult {
 	id, err := conversation.ParseImageToolArguments(args)
 	if err != nil {
-		return TurnResult{Output: resultJSON(nil, err), Err: err}
+		return TurnResult{Output: resultJSON(nil, err)}
 	}
 	reportActivity(ctx, getImage.Name, id)
 	img, err := store.Get(ctx, id)
 	if err != nil {
 		// Keep paths and catalog diagnostics out of tool results and turn errors.
-		cause := vision.ErrImageStoreUnavailable
-		for _, known := range []error{context.Canceled, context.DeadlineExceeded, vision.ErrImageNotFound, vision.ErrImageMismatch} {
-			if errors.Is(err, known) {
-				cause = known
-				break
+		for _, ended := range []error{context.Canceled, context.DeadlineExceeded} {
+			if errors.Is(err, ended) {
+				return TurnResult{Output: resultJSON(nil, ended), Err: ended}
 			}
 		}
-		return TurnResult{Output: resultJSON(nil, cause), Err: cause}
+		var cause error = vision.ErrImageStoreUnavailable
+		switch {
+		case errors.Is(err, vision.ErrImageNotFound):
+			cause = fmt.Errorf("get_image: %w: %q; check the registered ID, or import the local image first", vision.ErrImageNotFound, id)
+		case errors.Is(err, vision.ErrImageMismatch):
+			cause = vision.ErrImageMismatch
+		}
+		return TurnResult{Output: resultJSON(nil, cause)}
 	}
 	return TurnResult{
 		Output: conversation.ImageToolResult(id),
