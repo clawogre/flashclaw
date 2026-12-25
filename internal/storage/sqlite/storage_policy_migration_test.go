@@ -75,7 +75,7 @@ func TestStoragePolicyMigrationKeepsDataAndIntegrity(t *testing.T) {
 	scope, err := store.Lookup(ctx, identity, allowFixture)
 	require.NoError(t, err)
 	catalog := imageCatalog{store: store, scope: scope}
-	excess := vision.ContentRecord{Metadata: vision.Metadata{SHA1: strings.Repeat("b", 40), Suffix: ".png", Size: vision.MaxStoredBytes + 1, Width: 4, Height: 5}, Digest: digest}
+	excess := vision.ContentRecord{SHA1: strings.Repeat("b", 40), Suffix: ".png", Size: vision.MaxStoredBytes + 1, Width: 4, Height: 5, Digest: digest}
 	require.ErrorIs(t, catalog.RegisterContent(ctx, excess), vision.ErrImageMismatch)
 	_, err = store.db.ExecContext(ctx, `UPDATE images SET size_bytes=5000001,width=9000,height=9000 WHERE image_id=?`, imageID)
 	require.NoError(t, err, "SQL no longer owns the current image normalization limits")
@@ -91,7 +91,7 @@ func TestStoragePolicyMigrationKeepsDataAndIntegrity(t *testing.T) {
 	require.ErrorContains(t, err, "CHECK constraint failed")
 	require.NoError(t, store.StartJob(ctx, scope, 0, "shell-new", "new fixture"))
 	job := conversation.ShellJob{ID: "shell-new", State: conversation.ShellExited, ExitCode: new(0),
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: strings.Repeat("a", conversation.MaxShellOutputBytes+1)}}
+		Stdout: strings.Repeat("a", conversation.MaxShellOutputBytes+1)}
 	require.ErrorContains(t, store.FinishJob(ctx, scope, 0, job), "output exceeds per-stream byte limit")
 
 	_, err = provider.DownTo(ctx, 14)
