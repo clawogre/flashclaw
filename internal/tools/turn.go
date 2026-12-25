@@ -291,7 +291,7 @@ func (t *TurnTools) ExecuteLogged(ctx context.Context, call conversation.ToolCal
 func (t *TurnTools) execute(ctx context.Context, name, args string, log func(string, string)) TurnResult {
 	reportInvalid := func() {
 		if ctx.Err() == nil {
-			reportInvalidToolCall(t.ctx, ctx, name, args)
+			ReportInvalidToolCall(t.ctx, name, args)
 		}
 	}
 	skip := func(reason string, err error) TurnResult {

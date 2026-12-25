@@ -216,7 +216,8 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			q.workers.Wait()
 			assert.Equal(t, 2, calls)
 			assert.Equal(t, []string{richText(reply), richText(reply)}, replies)
-			assert.ErrorIs(t, foreign.Err, vision.ErrImageNotFound)
+			assert.NoError(t, foreign.Err)
+			assert.Contains(t, foreign.Output, vision.ErrImageNotFound.Error())
 			assert.Nil(t, foreign.Image)
 
 		})

@@ -231,12 +231,12 @@ func TestTickerCommandSetDurationUpperBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, interval, expiresIn, message string
 	}{
-		{"interval above limit", "43201m", "30d", "interval must be 3m–30d, using a whole number followed by m, h or d"},
-		{"permanent interval", "forever", "forever", "interval must be 3m–30d, using a whole number followed by m, h or d"},
-		{"missing lifetime", "3m", "", "expires_in must be forever or a supported duration at least as long as the interval, using m, h or d"},
-		{"invalid lifetime", "3m", "Forever", "expires_in must be forever or a supported duration at least as long as the interval, using m, h or d"},
-		{"overflowing lifetime", "3m", "106752d", "expires_in must be forever or a supported duration at least as long as the interval, using m, h or d"},
-		{"both above limit", "31d", "31d", "interval must be 3m–30d, using a whole number followed by m, h or d"},
+		{"interval above limit", "43201m", "30d", "interval must be 30s–30d, using a whole number followed by s, m, h or d"},
+		{"permanent interval", "forever", "forever", "interval must be 30s–30d, using a whole number followed by s, m, h or d"},
+		{"missing lifetime", "3m", "", "expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d"},
+		{"invalid lifetime", "3m", "Forever", "expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d"},
+		{"overflowing lifetime", "3m", "106752d", "expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d"},
+		{"both above limit", "31d", "31d", "interval must be 30s–30d, using a whole number followed by s, m, h or d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := cmd
@@ -283,4 +283,23 @@ type tickerSetRecorder struct {
 func (s *tickerSetRecorder) SetTicker(_ context.Context, _ Key, ticker Ticker) error {
 	s.saves = append(s.saves, ticker)
 	return nil
+}
+
+func TestTickerCommandSupportsSeconds(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	store := &tickerSetRecorder{}
+	cmd := TickerCommand{Action: "set", Name: "fixture", Description: "check", Interval: "30s", ExpiresIn: "90s"}
+	result, err := cmd.Execute(t.Context(), store, Key{}, now)
+	require.NoError(t, err)
+	require.Len(t, result.Tickers, 1)
+	plan := result.Tickers[0]
+	assert.Equal(t, 30*time.Second, plan.Interval())
+	assert.Equal(t, 30, plan.IntervalSeconds)
+	assert.Equal(t, now.Add(30*time.Second), plan.NextAt)
+	assert.Equal(t, now.Add(90*time.Second), *plan.ExpiresAt)
+	assert.Equal(t, []Ticker{plan}, store.saves)
+	cmd.Interval = "29s"
+	_, err = cmd.Execute(t.Context(), store, Key{}, now)
+	require.ErrorContains(t, err, "30s–30d")
+	assert.Equal(t, []Ticker{plan}, store.saves)
 }

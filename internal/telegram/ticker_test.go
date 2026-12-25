@@ -58,10 +58,10 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 			steps := []struct {
 				id, interval, lifetime, want string
 			}{
-				{"short-create", "2m", "1h", "interval must be 3m–30d"},
-				{"create", "3m", "1h", `"interval_minutes":3`},
+				{"short-create", "29s", "1h", "interval must be 30s–30d"},
+				{"create", "30s", "1h", `"interval_seconds":30`},
 				{"update", "4m", "1h", `"interval_minutes":4`},
-				{"short-update", "2m", "1h", "interval must be 3m–30d"},
+				{"short-update", "29s", "1h", "interval must be 30s–30d"},
 				{"short-lifetime", "3m", "2m", "duration at least as long as the interval"},
 			}
 			var calls []tickerTestCall

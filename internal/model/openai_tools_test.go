@@ -459,7 +459,13 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 }
 
 func TestOpenAIRejectedToolCallReportsBeforeDispatch(t *testing.T) {
-	for _, tc := range []struct{ name, args string }{{"not_a_tool", `{"x":1}`}, {"lookup", `{invalid`}} {
+	for _, tc := range []struct{ name, args string }{
+		{"not_a_tool", `{"x":1}`},
+		{"lookup", `{invalid`},
+		// The mock authenticates with "test-key". Its appearance in the
+		// model response must not change the name or arguments shown.
+		{"test-key", `{"x":"test-key"}`},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := fakeOpenAICall("invalid", tc.args)
 			call.Function.Name = tc.name

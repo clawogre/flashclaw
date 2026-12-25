@@ -18,7 +18,8 @@ import (
 
 const (
 	MaxTickers              = 8
-	maxTickerInterval       = 30 * 24 * time.Hour
+	MinTickerInterval       = 30 * time.Second
+	MaxTickerInterval       = 30 * 24 * time.Hour
 	maxTickerDescription    = 200
 	tickerEnvelopeWireBytes = 512
 	MaxPendingTickerEvents  = 256
@@ -30,18 +31,43 @@ const (
 
 var (
 	tickerName        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
-	tickerDuration    = regexp.MustCompile(`^([0-9]+)([mhd])$`)
+	tickerDuration    = regexp.MustCompile(`^([0-9]+)([smhd])$`)
 	ErrTickerLimit    = errors.New("this topic already has 8 timers")
 	ErrTickerNotFound = errors.New("timer not found")
 )
 
 type Ticker struct {
-	Name            string     `json:"name"`
-	Description     string     `json:"description"`
-	IntervalMinutes int        `json:"interval_minutes"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Use seconds for sub-minute or non-minute-aligned schedules. Keep
+	// the minute representation unchanged for whole-minute schedules.
+	IntervalMinutes int        `json:"interval_minutes,omitempty"`
+	IntervalSeconds int        `json:"interval_seconds,omitempty"`
 	ExpiresAt       *time.Time `json:"expires_at"`
 	NextAt          time.Time  `json:"next_at"`
 	Command         *string    `json:"command,omitempty"`
+}
+
+// NewTickerInterval converts an already validated duration to its wire unit.
+func NewTickerInterval(interval time.Duration) (minutes, seconds int) {
+	if interval%time.Minute == 0 {
+		return int(interval / time.Minute), 0
+	}
+	return 0, int(interval / time.Second)
+}
+
+// Interval returns zero for invalid or conflicting plan fields.
+func (t Ticker) Interval() time.Duration {
+	if t.IntervalSeconds != 0 {
+		if t.IntervalMinutes != 0 || t.IntervalSeconds < 0 || int64(t.IntervalSeconds) > math.MaxInt64/int64(time.Second) {
+			return 0
+		}
+		return time.Duration(t.IntervalSeconds) * time.Second
+	}
+	if t.IntervalMinutes < 0 || int64(t.IntervalMinutes) > math.MaxInt64/int64(time.Minute) {
+		return 0
+	}
+	return time.Duration(t.IntervalMinutes) * time.Minute
 }
 
 // ValidTickerName applies the same name rule to commands and progress labels.
@@ -128,14 +154,14 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, ke
 	switch c.Action {
 	case "set":
 		interval := parseTickerDuration(c.Interval)
-		if interval < 3*time.Minute || interval > maxTickerInterval {
-			return TickerResult{}, TickerArgumentError("interval must be 3m–30d, using a whole number followed by m, h or d")
+		if interval < MinTickerInterval || interval > MaxTickerInterval {
+			return TickerResult{}, TickerArgumentError("interval must be 30s–30d, using a whole number followed by s, m, h or d")
 		}
 		var lifetime time.Duration
 		if c.ExpiresIn != "forever" {
 			lifetime = parseTickerDuration(c.ExpiresIn)
 			if lifetime < interval {
-				return TickerResult{}, TickerArgumentError("expires_in must be forever or a supported duration at least as long as the interval, using m, h or d")
+				return TickerResult{}, TickerArgumentError("expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d")
 			}
 		}
 		description := strings.TrimSpace(c.Description)
@@ -146,8 +172,9 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, ke
 		if now.Before(time.Unix(0, math.MinInt64)) || now.After(time.Unix(0, math.MaxInt64-int64(max(interval, lifetime)))) {
 			return TickerResult{}, errors.New("timer dates are outside the supported clock range")
 		}
+		minutes, seconds := NewTickerInterval(interval)
 		ticker := Ticker{
-			Name: c.Name, Description: description, IntervalMinutes: int(interval / time.Minute),
+			Name: c.Name, Description: description, IntervalMinutes: minutes, IntervalSeconds: seconds,
 			NextAt: now.Add(interval).UTC(), Command: c.Command,
 		}
 		if lifetime != 0 {
@@ -190,6 +217,8 @@ func parseTickerDuration(text string) time.Duration {
 	n, err := strconv.ParseUint(m[1], 10, 64)
 	unit := time.Minute
 	switch m[2] {
+	case "s":
+		unit = time.Second
 	case "h":
 		unit = time.Hour
 	case "d":

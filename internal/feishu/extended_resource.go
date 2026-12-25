@@ -11,6 +11,10 @@ import (
 	"regexp"
 	"strconv"
 	"time"
+
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -107,13 +111,11 @@ func (f *fileIngress) openExtendedResource(ctx context.Context, part extendedPar
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			f.token = ""
 		}
-		var api struct{ Code int }
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&api); err != nil && !errors.Is(err, io.EOF) {
-			if cause := context.Cause(ctx); cause != nil {
-				return nil, cause
-			}
+		code := resourceErrorCode(ctx, resp)
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
 		}
-		switch api.Code {
+		switch code {
 		case 234037:
 			return nil, errResourceNeedsRange
 		case 234043:
@@ -127,6 +129,16 @@ func (f *fileIngress) openExtendedResource(ctx context.Context, part extendedPar
 		return nil, errFileUnavailable
 	}
 	return resp, nil
+}
+
+// Log the numeric API code only, not the body, resource key or URL.
+func resourceErrorCode(ctx context.Context, resp *http.Response) int {
+	var api struct{ Code int }
+	if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&api) == nil && api.Code != 0 {
+		servicelog.Debug(ctx, "Feishu resource API error", zap.Int("feishu_api_code", api.Code), zap.Int("http_status", resp.StatusCode))
+		return api.Code
+	}
+	return 0
 }
 
 // rangedResource exposes contiguous, verified ranges as one stream. The save
@@ -147,7 +159,7 @@ func (r *rangedResource) next() error {
 		return err
 	}
 	match := resourceContentRange.FindStringSubmatch(resp.Header.Get("Content-Range"))
-	if match != nil {
+	if resp.StatusCode == http.StatusPartialContent && match != nil {
 		first, firstErr := strconv.ParseInt(match[1], 10, 64)
 		last, lastErr := strconv.ParseInt(match[2], 10, 64)
 		total, totalErr := strconv.ParseInt(match[3], 10, 64)
@@ -178,7 +190,7 @@ func (r *rangedResource) Read(p []byte) (int, error) {
 	r.left -= int64(n)
 	r.offset += int64(n)
 	if err == io.EOF {
-		_ = r.close()
+		_ = r.Close()
 		if r.left != 0 {
 			return n, io.ErrUnexpectedEOF
 		}
@@ -190,7 +202,7 @@ func (r *rangedResource) Read(p []byte) (int, error) {
 	// Detect an oversized chunk even when it had no Content-Length.
 	var extra [1]byte
 	got, err := io.ReadFull(r.body, extra[:])
-	_ = r.close()
+	_ = r.Close()
 	if got != 0 {
 		return n, errResourceRange
 	}
@@ -200,7 +212,7 @@ func (r *rangedResource) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (r *rangedResource) close() error {
+func (r *rangedResource) Close() error {
 	if r.body == nil {
 		return nil
 	}
@@ -239,6 +251,6 @@ func (b bot) downloadExtendedResource(ctx context.Context, part extendedPart, sa
 	if err := reader.next(); err != nil {
 		return "", err
 	}
-	defer reader.close()
+	defer reader.Close()
 	return save(part.name, reader, reader.total)
 }
