@@ -32,6 +32,14 @@ func TestSummaryPreview(t *testing.T) {
 	escaped := `\*不是斜体 ` + strings.Repeat("山", 93)
 	identifier := "path_with_" + strings.Repeat("x", 90)
 	partialCloser := "**" + strings.Repeat("山", 97) + "*"
+	partialStrike := "~~" + strings.Repeat("x", 97) + "~"
+	closedStrike := "~~" + strings.Repeat("x", 96) + "~~"
+	loneTilde := "~" + strings.Repeat("x", 99)
+	const link = "[docs](https://example.org/_next/a)"
+	linked := link + strings.Repeat("x", 100-len(link))
+	strongLink := "**" + link + strings.Repeat("x", 98-len(link))
+	const nestedLink = `[**docs**](https://example.org/_next/(v1)\)/a)`
+	linkedNested := nestedLink + strings.Repeat("x", 100-len(nestedLink))
 	for _, tc := range []struct{ name, text, want string }{
 		{"blank", " \r\n\t　\u2028", ""},
 		{"title", "\r\n　\u2028检查结果\n后文", "💭 检查结果"},
@@ -47,6 +55,12 @@ func TestSummaryPreview(t *testing.T) {
 		{"escaped marker", escaped + "后文", "💭 " + escaped + "…"},
 		{"intraword underscores", identifier + "后文", "💭 " + identifier + "…"},
 		{"partial strong closer", partialCloser + "*余", "💭 " + partialCloser + "*…"},
+		{"partial strikethrough closer", partialStrike + "~after", "💭 " + partialStrike + "~…"},
+		{"closed strikethrough", closedStrike + "after", "💭 " + closedStrike + "…"},
+		{"lone tilde stays literal", loneTilde + "after", "💭 " + loneTilde + "…"},
+		{"link destination is not emphasis", linked + "tail", "💭 " + linked + "…"},
+		{"only close the style around the link", strongLink + "tail**", "💭 " + strongLink + "**…"},
+		{"link label and balanced destination", linkedNested + "tail", "💭 " + linkedNested + "…"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, SummaryEntry(tc.text))

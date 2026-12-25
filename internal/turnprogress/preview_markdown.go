@@ -20,11 +20,22 @@ func closePreviewInline(line string) string {
 	text := []rune(body)
 	var open []previewDelimiter
 	var tail strings.Builder
+	labelDepth := 0
 	for i := 0; i < len(text); {
 		mark := text[i]
-		if mark == '\\' && i+1 < len(text) && text[i+1] < 128 && previewPunctuation(text[i+1]) {
+		if previewEscapeAt(text, i) {
 			i += 2
 			continue
+		}
+		switch {
+		case mark == '[':
+			labelDepth++
+		case mark == ']' && labelDepth > 0:
+			labelDepth--
+			if next := previewLinkEnd(text, i+1); next != 0 {
+				i = next
+				continue
+			}
 		}
 		if mark != '`' && mark != '*' && mark != '_' && mark != '~' {
 			i++
@@ -48,8 +59,11 @@ func closePreviewInline(line string) string {
 		}
 
 		canOpen, canClose := previewFlanking(text, i, end)
-		// Keep block-like tilde runs literal; only ~~ is an inline style.
-		if mark != '~' || width == 2 {
+		// A trailing half-closer can consume one tilde from an open ~~.
+		// Never use a single tilde to open a style.
+		if mark == '~' && width == 1 && end == len(text) && canClose {
+			open, _ = consumePreviewClosers(open, mark, width, false)
+		} else if mark != '~' || width == 2 {
 			if canClose {
 				open, width = consumePreviewClosers(open, mark, width, canOpen)
 			}
@@ -69,6 +83,39 @@ func closePreviewInline(line string) string {
 		tail.WriteString(strings.Repeat(string(o.mark), o.width))
 	}
 	return body + tail.String() + line[len(body):]
+}
+
+// Skip a complete inline link destination, not its label or surrounding
+// text. Bare URLs may contain balanced or backslash-escaped parentheses.
+// Once a URL starts, punctuation in it is not a Markdown style delimiter.
+func previewLinkEnd(text []rune, start int) int {
+	if start == len(text) || text[start] != '(' {
+		return 0
+	}
+	depth := 1
+	for i := start + 1; i < len(text); i++ {
+		if previewEscapeAt(text, i) {
+			i++
+			continue
+		}
+		if unicode.IsSpace(text[i]) || text[i] == '<' || text[i] == '>' {
+			return 0
+		}
+		switch text[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+func previewEscapeAt(text []rune, i int) bool {
+	return text[i] == '\\' && i+1 < len(text) && text[i+1] < 128 && previewPunctuation(text[i+1])
 }
 
 func previewRunEnd(text []rune, start int) int {
