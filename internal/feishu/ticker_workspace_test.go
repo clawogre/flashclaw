@@ -247,7 +247,8 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			require.NotNil(t, images)
 			var silent string
 			lookup := tools.ForTurn(b.turnTools(ctx, images, &silent), nil).Execute(ctx, "get_image", fmt.Sprintf(`{"image_id":%q}`, imageID))
-			assert.ErrorIs(t, lookup.Err, vision.ErrImageNotFound)
+			assert.NoError(t, lookup.Err)
+			assert.Contains(t, lookup.Output, vision.ErrImageNotFound.Error())
 			assert.Nil(t, lookup.Image)
 		})
 	}

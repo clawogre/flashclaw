@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -534,32 +535,33 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				}
 				first.reply <- tickerTestResponse{calls: []tickerTestCall{{id: callID, name: "get_image", args: fmt.Sprintf(`{"image_id":%q}`, requested)}}}
 
-				wantOutput := fmt.Sprintf(`{"image_id":%q,"image_ref":%q}`, id, "image://"+id)
+				second := waitTicker(t, ctx, requests)
+				want := []tickerTestItem{{kind: "user", text: question}, {kind: "call", id: callID, text: "get_image"}}
+				var wantOutput string
 				var wantCount int
 				if wantErr == nil {
-					second := waitTicker(t, ctx, requests)
-					want := []tickerTestItem{
-						{kind: "user", text: question},
-						{kind: "call", id: callID, text: "get_image"},
-						{kind: "result", id: callID, text: wantOutput},
-						{kind: "user", text: "Image retrieved by get_image: image://" + id},
-						{kind: "image"},
-					}
-					if !slices.Equal(second.items, want) {
-						t.Fatalf("wrong tool result or image placement: %+v", second.items)
-					}
-					second.reply <- tickerTestResponse{text: "Synthetic photo description"}
+					wantOutput = conversation.ImageToolResult(id)
+					want = append(want, tickerTestItem{kind: "result", id: callID, text: wantOutput},
+						tickerTestItem{kind: "user", text: conversation.ImageToolLabel(id)}, tickerTestItem{kind: "image"})
 					wantCount = 1
+				} else {
+					require.Len(t, second.items, 3)
+					wantOutput = second.items[2].text
+					var failure struct{ Error string }
+					require.NoError(t, json.Unmarshal([]byte(wantOutput), &failure))
+					require.Contains(t, failure.Error, wantErr.Error())
+					if mode == "invalid" {
+						require.Contains(t, failure.Error, "without image://")
+					}
+					want = append(want, tickerTestItem{kind: "result", id: callID, text: wantOutput})
 				}
-				select {
-				case extra := <-requests:
-					extra.reply <- tickerTestResponse{fail: true}
-					t.Fatal("unexpected model request")
-				case err := <-done:
-					require.ErrorIs(t, err, wantErr, "tool turn error = %v, want %v", err, wantErr)
-				case <-ctx.Done():
-					t.Fatal("tool turn did not finish")
+				require.Equal(t, want, second.items, "tool result and image placement")
+				answer := "Synthetic photo description"
+				if wantErr != nil {
+					answer = "Unable to read the requested image"
 				}
+				second.reply <- tickerTestResponse{text: answer}
+				require.NoError(t, waitTicker(t, ctx, done))
 				wantActivity := []string{"🖼 查看 " + requested}
 				if mode == "invalid" {
 					wantActivity = nil
@@ -577,9 +579,6 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				call := turns[0].ToolRounds[0].Calls[0]
 				if call.Name != "get_image" || call.Result == nil {
 					t.Fatal("missing persisted tool result")
-				}
-				if wantErr != nil {
-					wantOutput = fmt.Sprintf(`{"error":%q}`, wantErr.Error())
 				}
 				require.Equal(t, wantOutput, *call.Result, "persisted tool result contained unexpected data")
 
@@ -667,7 +666,6 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				case "continuation token overflow":
 					limit = 2 << 20
 					oldText = strings.Repeat("雪", 185_000)
-					summary = strings.Repeat("雪", 32_001)
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
 				lane := openTestTopic(t, tickerTestKey)
@@ -755,6 +753,29 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					}}
 					request = waitRequest()
 				}
+				if mode == "continuation token overflow" {
+					var imagesOnWire int
+					var historySent, toolResultSent, followUpSent bool
+					for _, item := range request.items {
+						if item.kind == "image" {
+							imagesOnWire++
+						}
+						historySent = historySent || (item.kind == "user" && item.text == prior+oldText)
+						toolResultSent = toolResultSent || (item.kind == "result" && item.id == "read" && strings.Contains(item.text, strings.Repeat("雪", 20_000)))
+						followUpSent = followUpSent || (item.kind == "user" && item.text == queued)
+					}
+					require.NotEmpty(t, request.tools, "send the next chat request, not a summary")
+					require.True(t, historySent && toolResultSent && followUpSent, "the original history and all tool/follow-up inputs must be sent")
+					require.Equal(t, 2, imagesOnWire, "send both the original and retrieved image")
+					request.reply <- tickerTestResponse{text: "Full continuation answer"}
+					require.NoError(t, waitTicker(t, ctx, done))
+					state, _ := loadContextTestTurns(t, history, tickerTestKey)
+					require.Zero(t, state.ThroughID, "no extra history compression")
+					require.Equal(t, 1, lookups)
+					require.Equal(t, 1, writes)
+					return
+				}
+
 				if len(request.items) != 1 || !strings.Contains(request.items[0].text, prior) ||
 					!strings.Contains(request.items[0].text, priorSuffix) || strings.Contains(request.items[0].text, caption) ||
 					strings.Contains(request.items[0].text, queued) || strings.Contains(request.items[0].text, retrieved) || len(request.tools) != 0 {

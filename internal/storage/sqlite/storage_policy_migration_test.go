@@ -1,13 +1,11 @@
 package sqlite
 
 import (
-	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
@@ -54,6 +52,7 @@ func TestStoragePolicyMigrationKeepsDataAndIntegrity(t *testing.T) {
 	store, err := OpenExisting(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	provider := migrationTestAtVersion(t, store, 15)
 	assertRetained := func() {
 		var caption, stdout, stderr string
 		var original, pending, origin int
@@ -95,15 +94,14 @@ func TestStoragePolicyMigrationKeepsDataAndIntegrity(t *testing.T) {
 		ShellJobOutput: conversation.ShellJobOutput{Stdout: strings.Repeat("a", conversation.MaxShellOutputBytes+1)}}
 	require.ErrorContains(t, store.FinishJob(ctx, scope, 0, job), "output exceeds per-stream byte limit")
 
-	migrations, err := fs.Sub(workspaceMigrations, "migrations")
-	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, migrations, goose.WithDisableGlobalRegistry(true))
-	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	_, err = provider.DownTo(ctx, 14)
 	require.ErrorContains(t, err, "CHECK constraint failed", "downgrade refuses incompatible data rather than clipping it")
+	current, _, err := provider.GetVersions(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 15, current)
 	_, err = store.db.ExecContext(ctx, `UPDATE images SET size_bytes=123,width=4,height=5; UPDATE shell_jobs SET stdout=X'6F7574',stderr=X'657272' WHERE job_id='shell-fixture'`)
 	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	_, err = provider.DownTo(ctx, 14)
 	require.NoError(t, err)
 	require.NoError(t, prepareSchema(ctx, store.db, prior, path, false))
 	assertRetained()

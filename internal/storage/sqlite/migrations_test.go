@@ -305,11 +305,8 @@ func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
 	// An old binary cannot just open the forward-migrated database. The
 	// explicit Down migration must leave incompatible plans untouched.
 	require.Error(t, prepareSchema(ctx, store.db, prior, path, false))
-	source, err := fs.Sub(workspaceMigrations, "migrations")
-	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, source, goose.WithDisableGlobalRegistry(true))
-	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	provider := migrationTestAtVersion(t, store, 14)
+	_, err = provider.DownTo(ctx, 13)
 	require.ErrorContains(t, err, "CHECK constraint failed")
 	current, _, err := provider.GetVersions(ctx)
 	require.NoError(t, err)
@@ -322,11 +319,28 @@ func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
 	// implicitly in a migration or use a real workspace database in the test.
 	_, err = store.db.ExecContext(ctx, `DELETE FROM session_tickers WHERE name='seconds'`)
 	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	_, err = provider.DownTo(ctx, 13)
 	require.NoError(t, err)
 	require.NoError(t, prepareSchema(ctx, store.db, prior, path, false))
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT origin_turn_id FROM session_tickers WHERE name='legacy'`).Scan(&origin))
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*) FROM ticker_events WHERE ticker_name='legacy' AND origin_turn_id=42`).Scan(&pending))
 	require.Equal(t, 42, origin)
 	require.Equal(t, 1, pending)
+}
+
+// OpenExisting still exercises the forward upgrade to the current schema.
+// Pin the version under test so the rollback assertion names the intended step.
+func migrationTestAtVersion(t *testing.T, store *Store, version int64) *goose.Provider {
+	t.Helper()
+	ctx := t.Context()
+	source, err := fs.Sub(workspaceMigrations, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, source, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.DownTo(ctx, version)
+	require.NoError(t, err)
+	current, _, err := provider.GetVersions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, version, current)
+	return provider
 }

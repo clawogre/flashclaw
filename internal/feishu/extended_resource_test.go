@@ -82,7 +82,7 @@ func TestFeishuExtendedResourceRangeValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rangedResource{open: func(_ string) (*http.Response, error) {
-				return &http.Response{ContentLength: tc.length, Header: http.Header{"Content-Range": {tc.contentRange}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				return &http.Response{StatusCode: http.StatusPartialContent, ContentLength: tc.length, Header: http.Header{"Content-Range": {tc.contentRange}}, Body: io.NopCloser(strings.NewReader(""))}, nil
 			}}
 			if tc.name == "changed total" {
 				r.total, r.offset = 600_000_000, resourceRangeSize
@@ -94,7 +94,7 @@ func TestFeishuExtendedResourceRangeValidation(t *testing.T) {
 	// An unknown-length chunk still cannot contain bytes outside its range.
 	r := rangedResource{open: func(header string) (*http.Response, error) {
 		assert.Equal(t, fmt.Sprintf("bytes=0-%d", resourceRangeSize-1), header)
-		return &http.Response{ContentLength: -1, Header: http.Header{"Content-Range": {"bytes 0-1/2"}}, Body: io.NopCloser(strings.NewReader("abc"))}, nil
+		return &http.Response{StatusCode: http.StatusPartialContent, ContentLength: -1, Header: http.Header{"Content-Range": {"bytes 0-1/2"}}, Body: io.NopCloser(strings.NewReader("abc"))}, nil
 	}}
 	require.NoError(t, r.next())
 	_, err := io.Copy(io.Discard, &r)
