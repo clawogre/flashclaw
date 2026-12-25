@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/HugoSmits86/nativewebp v1.3.0
 	github.com/clipperhouse/uax29/v2 v2.7.0
-	github.com/go-telegram/bot v1.31.1
+	github.com/go-telegram/bot v1.32.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
 	github.com/pressly/goose/v3 v3.30.2
