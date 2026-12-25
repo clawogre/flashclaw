@@ -521,6 +521,16 @@ func (c openAIChoice) toolCallsReporting(reject func(string, string)) ([]openAIT
 		return nil, errInvalidOpenAIToolCall
 	}
 	if finish == "function_call" || (len(c.Message.LegacyFunctionCall) > 0 && string(c.Message.LegacyFunctionCall) != "null") {
+		if reject != nil && finish == "function_call" && c.Message.Role == "assistant" &&
+			(len(c.Message.ToolCalls) == 0 || string(c.Message.ToolCalls) == "null") {
+			var legacy struct {
+				Name      string  `json:"name"`
+				Arguments *string `json:"arguments"`
+			}
+			if jsonv2.Unmarshal(c.Message.LegacyFunctionCall, &legacy) == nil && strings.TrimSpace(legacy.Name) != "" && legacy.Arguments != nil {
+				reject(legacy.Name, *legacy.Arguments)
+			}
+		}
 		return nil, errInvalidOpenAIToolCall
 	}
 	if len(c.Message.ToolCalls) > 0 && json.Unmarshal(c.Message.ToolCalls, &calls) != nil {

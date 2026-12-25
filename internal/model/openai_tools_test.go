@@ -190,14 +190,26 @@ func TestOpenAIMalformedToolBatchDoesNotExecute(t *testing.T) {
 		{"non-assistant role", strings.Replace(batchJSON, `"role":"assistant"`, `"role":"user"`, 1)},
 		{"truncated", fakeOpenAIBatchWithFinish("length", valid, other)},
 		{"legacy call", `{"choices":[{"message":{"role":"assistant","function_call":{"name":"lookup","arguments":"{}"}},"finish_reason":"function_call"}]}`},
+		{"legacy finish without call", `{"choices":[{"message":{"role":"assistant"},"finish_reason":"function_call"}]}`},
+		{"legacy call without arguments", `{"choices":[{"message":{"role":"assistant","function_call":{"name":"lookup"}},"finish_reason":"function_call"}]}`},
 		{"missing calls", `{"choices":[{"message":{"role":"assistant","content":"not final"},"finish_reason":"tool_calls"}]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return tt.response })
 			stub := &openAIToolStub{}
 			p.tools = stub
-			if got, err := p.Complete(t.Context(), nil); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) || len(stub.calls) != 0 || requests.Load() != 1 {
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, arguments string) {
+				reports = append(reports, [2]string{name, arguments})
+			})
+			if got, err := p.Complete(ctx, nil); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) || len(stub.calls) != 0 || requests.Load() != 1 {
 				t.Fatalf("reply = %q, err = %v, calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
+			}
+			switch tt.name {
+			case "legacy call":
+				assert.Equal(t, [][2]string{{"lookup", `{}`}}, reports)
+			case "legacy finish without call", "legacy call without arguments":
+				assert.Empty(t, reports)
 			}
 		})
 	}

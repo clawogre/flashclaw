@@ -21,6 +21,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
 )
@@ -174,6 +175,8 @@ func TestCopilotInferenceTracePreservesRequestBody(t *testing.T) {
 
 func TestCopilotRejectsAmbiguousStreamJSON(t *testing.T) {
 	const (
+		duplicateNested = `{"q":{"x":1,"\u0078":2}}`
+		duplicateInput  = `{"x":1,"x":2}`
 		responsesCall   = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":`
 		claudeStart     = `{"type":"message_start","message":{"role":"assistant","future_field":true}}`
 		claudeBlockStop = `{"type":"content_block_stop","index":0}`
@@ -187,13 +190,15 @@ func TestCopilotRejectsAmbiguousStreamJSON(t *testing.T) {
 		name, model, wire string
 		compaction        bool
 		want              error
+		rejectedArgs      string
 	}{
-		{"responses duplicate event type", "gpt-fixture", copilotSSE(strings.Replace(copilotResponsesText(`"fixture output"`), `"type":`, `"type":"ignored","type":`, 1)), true, errCopilotStream},
-		{"responses duplicate content text", "gpt-fixture", copilotSSE(copilotResponsesText(`"first","\u0074ext":"second"`)), true, errCopilotStream},
-		{"responses duplicate nested arguments", "gpt-fixture", copilotSSE(responsesCall + strconv.Quote(`{"q":{"x":1,"\u0078":2}}`) + `}]}}`), false, errInvalidOpenAIToolCall},
-		{"claude duplicate stop reason", "claude-fixture", copilotSSE(claudeStart, `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"summary"}}`, claudeBlockStop, `{"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_reason":"end_turn"}}`, claudeStop), true, errCopilotStream},
-		{"claude duplicate block input", "claude-fixture", claudeTool(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"x":1,"x":2}}}`, `{"type":"ping"}`), false, errCopilotStream},
-		{"claude duplicate assembled arguments", "claude-fixture", claudeTool(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}`, `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":1,\"x\":2}"}}`), false, errInvalidOpenAIToolCall},
+		{"responses duplicate event type", "gpt-fixture", copilotSSE(strings.Replace(copilotResponsesText(`"fixture output"`), `"type":`, `"type":"ignored","type":`, 1)), true, errCopilotStream, ""},
+		{"responses duplicate content text", "gpt-fixture", copilotSSE(copilotResponsesText(`"first","\u0074ext":"second"`)), true, errCopilotStream, ""},
+		{"responses duplicate nested arguments", "gpt-fixture", copilotSSE(responsesCall + strconv.Quote(duplicateNested) + `}]}}`), false, errInvalidOpenAIToolCall, duplicateNested},
+		{"compaction duplicate nested arguments", "gpt-fixture", copilotSSE(responsesCall + strconv.Quote(duplicateNested) + `}]}}`), true, errInvalidOpenAIToolCall, ""},
+		{"claude duplicate stop reason", "claude-fixture", copilotSSE(claudeStart, `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"summary"}}`, claudeBlockStop, `{"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_reason":"end_turn"}}`, claudeStop), true, errCopilotStream, ""},
+		{"claude duplicate block input", "claude-fixture", claudeTool(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"x":1,"x":2}}}`, `{"type":"ping"}`), false, errCopilotStream, ""},
+		{"claude duplicate assembled arguments", "claude-fixture", claudeTool(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}`, `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":1,\"x\":2}"}}`), false, errInvalidOpenAIToolCall, duplicateInput},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := copilotReviewSession(t, func(r *http.Request) (*http.Response, error) {
@@ -203,16 +208,25 @@ func TestCopilotRejectsAmbiguousStreamJSON(t *testing.T) {
 			backend := session.NewModel(tc.model, "")
 			stub := &openAIToolStub{}
 			backend.tools = stub
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, arguments string) {
+				reports = append(reports, [2]string{name, arguments})
+			})
 			var result string
 			var err error
 			if tc.compaction {
-				result, err = backend.Summarize(t.Context(), "fixture compaction input")
+				result, err = backend.Summarize(ctx, "fixture compaction input")
 			} else {
-				result, err = backend.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture input"}})
+				result, err = backend.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture input"}})
 			}
 			require.ErrorIs(t, err, tc.want)
 			assert.Empty(t, result)
 			assert.Empty(t, stub.calls)
+			if tc.rejectedArgs == "" {
+				assert.Empty(t, reports)
+			} else {
+				assert.Equal(t, [][2]string{{"lookup", tc.rejectedArgs}}, reports)
+			}
 		})
 	}
 }

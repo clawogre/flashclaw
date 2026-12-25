@@ -298,8 +298,19 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 			tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
 			return openAIChoice{}, errInvalidOpenAIToolCall
 		}
-		if strings.Contains(call.ID, c.token) || strings.Contains(call.Function.Name, c.token) ||
-			unsafeCopilotArguments(json.RawMessage(call.Function.Arguments), c.token) {
+		if strings.Contains(call.ID, c.token) || strings.Contains(call.Function.Name, c.token) {
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
+		// The embedded argument document must pass strict validation before
+		// dispatch, even when its enclosing event was valid JSON.
+		var args any
+		if jsonv2.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
+			if operation == "model.complete" {
+				tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
+			}
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
+		if copilotValueContains(args, c.token, false) {
 			return openAIChoice{}, errInvalidOpenAIToolCall
 		}
 	}
@@ -322,16 +333,6 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		}
 	}
 	return choice, nil
-}
-
-// Tool arguments are an embedded JSON document. Validate them independently of
-// the enclosing event before any call can reach the shared tool loop.
-func unsafeCopilotArguments(raw json.RawMessage, token string) bool {
-	var value any
-	if jsonv2.Unmarshal(raw, &value) != nil {
-		return true
-	}
-	return copilotValueContains(value, token, false)
 }
 
 func copilotValueContains(value any, token string, rejectEscapes bool) bool {
