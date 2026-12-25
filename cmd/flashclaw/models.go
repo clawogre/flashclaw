@@ -102,6 +102,9 @@ func (m turnModels) selectableLevels(p configuredProvider, name string, advertis
 	if advertised == nil {
 		advertised = m.efforts[key]
 	}
+	if advertised == nil && key == "glm-5.4" {
+		advertised = []string{"low", "high", "max"}
+	}
 	return menuLevels(advertised, p.connection.APIKey, p.connection.AccessKeyID, p.connection.SecretAccessKey)
 }
 

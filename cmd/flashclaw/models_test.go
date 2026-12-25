@@ -59,6 +59,17 @@ func TestProviderMenuLabels(t *testing.T) {
 	}
 }
 
+func TestGLM54ReasoningEffortsFallbackAndOverrides(t *testing.T) {
+	provider := configuredProvider{connection: config.Provider{Backend: "openai-compatible"}}
+	router := turnModels{}
+	assert.Equal(t, []string{"low", "high", "max"}, router.selectableLevels(provider, "glm-5.4", nil))
+	assert.Equal(t, []string{"low", "high", "max"}, router.selectableLevels(provider, "GLM-5.4[LongContext]", nil))
+	assert.Equal(t, []string{"high"}, router.selectableLevels(provider, "glm-5.4", []string{"high"}))
+	assert.Empty(t, router.selectableLevels(provider, "glm-5.4", []string{}))
+	router.efforts = map[string][]string{"glm-5.4": {"medium", "high"}}
+	assert.Equal(t, []string{"medium", "high"}, router.selectableLevels(provider, "glm-5.4", nil))
+}
+
 func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	var sequence []string
 	old := http.DefaultTransport
