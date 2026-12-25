@@ -44,10 +44,7 @@ func IsBackgroundMemory(operation string) bool {
 // CheckImageTokens estimates the visible JSON structure and text with native
 // image bytes omitted. Each typed image occurrence is charged at auto detail.
 func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]vision.ModelImage, textRequest any, count texttokens.Counter) error {
-	limit := budget.InputTokenLimit
-	if limit <= 0 {
-		limit = texttokens.ChatBudget(budget.ChatTokenBudget)
-	}
+	limit := texttokens.ChatBudget(budget.ChatTokenBudget)
 	var estimated int64
 	var saturated bool
 	add := func(n int64) {

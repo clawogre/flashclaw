@@ -529,7 +529,7 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 	assert.Empty(t, fields["langfuse.observation.metadata.raw_response_gzip_base64"])
 }
 
-func TestGeminiConfiguredVisualChatBudget(t *testing.T) {
+func TestGeminiVisualChatIgnoresLocalTokenEstimate(t *testing.T) {
 	calls := 0
 	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -544,19 +544,9 @@ func TestGeminiConfiguredVisualChatBudget(t *testing.T) {
 	img, err := vision.Read(&pixels)
 	require.NoError(t, err)
 	ctx := conversation.WithModelImage(t.Context(), img)
-	for _, tc := range []struct {
-		tokens  int64
-		allowed bool
-	}{{249_000, true}, {400_001, false}} {
-		p.textCounter = func(string) (int64, bool) { return tc.tokens, true }
-		_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo"}})
-		if tc.allowed {
-			require.NoError(t, err)
-		} else {
-			var overflow *LocalImageTokenOverflow
-			require.ErrorAs(t, err, &overflow)
-		}
-	}
+	p.textCounter = func(string) (int64, bool) { return 400_001, true }
+	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo"}})
+	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 }
 

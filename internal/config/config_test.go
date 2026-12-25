@@ -339,30 +339,3 @@ func TestLoadChatTokenBudget(t *testing.T) {
 		})
 	}
 }
-
-func TestImageRequestTokenBudgetConfig(t *testing.T) {
-	const base = "providers: {test: {backend: codex-oauth}}\nmodel:\n  ref: test/chat\n"
-	for _, val := range []string{"", "0", "320000", "-1", "1.5", "'42'", "null", "9223372036854775808"} {
-		t.Run(val, func(t *testing.T) {
-			input := base
-			if val != "" {
-				input += "  image_request_token_budget: " + val + "\n"
-			}
-			cfg, err := Load(configFile(t, input, 0600))
-			switch val {
-			case "", "0", "320000":
-				require.NoError(t, err)
-				require.EqualValues(t, 200000, cfg.ChatTokenBudget)
-				budget, err := cfg.Model.ImageInputBudget()
-				require.NoError(t, err)
-				if val == "320000" {
-					require.EqualValues(t, 320000, budget)
-				} else {
-					require.Zero(t, budget)
-				}
-			default:
-				require.ErrorContains(t, err, "model.image_request_token_budget must be a nonnegative integer within range")
-			}
-		})
-	}
-}

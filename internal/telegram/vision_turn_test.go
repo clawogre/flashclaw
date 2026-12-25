@@ -667,7 +667,6 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				case "continuation token overflow":
 					limit = 2 << 20
 					oldText = strings.Repeat("雪", 185_000)
-					summary = strings.Repeat("雪", 32_001)
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
 				lane := openTestTopic(t, tickerTestKey)
@@ -755,6 +754,29 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					}}
 					request = waitRequest()
 				}
+				if mode == "continuation token overflow" {
+					var imagesOnWire int
+					var historySent, toolResultSent, followUpSent bool
+					for _, item := range request.items {
+						if item.kind == "image" {
+							imagesOnWire++
+						}
+						historySent = historySent || (item.kind == "user" && item.text == prior+oldText)
+						toolResultSent = toolResultSent || (item.kind == "result" && item.id == "read" && strings.Contains(item.text, strings.Repeat("雪", 20_000)))
+						followUpSent = followUpSent || (item.kind == "user" && item.text == queued)
+					}
+					require.NotEmpty(t, request.tools, "send the next chat request, not a summary")
+					require.True(t, historySent && toolResultSent && followUpSent, "the original history and all tool/follow-up inputs must be sent")
+					require.Equal(t, 2, imagesOnWire, "send both the original and retrieved image")
+					request.reply <- tickerTestResponse{text: "Full continuation answer"}
+					require.NoError(t, waitTicker(t, ctx, done))
+					state, _ := loadContextTestTurns(t, history, tickerTestKey)
+					require.Zero(t, state.ThroughID, "no extra history compression")
+					require.Equal(t, 1, lookups)
+					require.Equal(t, 1, writes)
+					return
+				}
+
 				if len(request.items) != 1 || !strings.Contains(request.items[0].text, prior) ||
 					!strings.Contains(request.items[0].text, priorSuffix) || strings.Contains(request.items[0].text, caption) ||
 					strings.Contains(request.items[0].text, queued) || strings.Contains(request.items[0].text, retrieved) || len(request.tools) != 0 {
