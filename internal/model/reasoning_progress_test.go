@@ -48,5 +48,5 @@ func TestChatReasoningProgressPrefersSummaryAndFallsBack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "final answer", reply)
 	assert.Equal(t, []string{"{}"}, tool.calls)
-	assert.Equal(t, []string{"fixture summary", "round text", line}, progress)
+	assert.Equal(t, []string{"fixture summary", "round text", line + "…"}, progress)
 }
