@@ -48,6 +48,13 @@ func (s *Store) readJob(ctx context.Context, scope Scope, generation *int64, id 
 	}, nil
 }
 
+func validateShellJobOutput(stdout, stderr string) error {
+	if len(stdout) > conversation.MaxShellOutputBytes || len(stderr) > conversation.MaxShellOutputBytes {
+		return errors.New("shell job output exceeds per-stream byte limit")
+	}
+	return nil
+}
+
 func (s *Store) FinishJob(ctx context.Context, scope Scope, generation int64, job conversation.ShellJob) error {
 	if err := s.check(scope); err != nil {
 		return err
@@ -61,6 +68,9 @@ func (s *Store) FinishJob(ctx context.Context, scope Scope, generation int64, jo
 		job.ExitCode = nil
 	default:
 		return errors.New("invalid shell job terminal state")
+	}
+	if err := validateShellJobOutput(job.Stdout, job.Stderr); err != nil {
+		return err
 	}
 	return changed(s.queries.FinishJob(ctx, db.FinishJobParams{
 		State: string(job.State), ExitCode: job.ExitCode,

@@ -39,6 +39,12 @@ var (
 	ErrWebPDepth         = errors.New("lossless WebP cannot represent this image's 16-bit samples")
 )
 
+// WithinStoredLimits checks the current normalization policy for stored image metadata.
+func WithinStoredLimits(size, width, height int64) bool {
+	return size > 0 && size <= MaxStoredBytes && width > 0 && width <= MaxStoredSide &&
+		height > 0 && height <= MaxStoredSide && width*height <= MaxStoredPixels
+}
+
 // Metadata describes either the stored image or the first original that
 // produced it. Suffix includes the dot and is derived from the file format.
 type Metadata struct {
@@ -164,7 +170,7 @@ func prepareImage(ctx context.Context, r io.Reader) (preparedImage, error) {
 		return preparedImage{}, err
 	}
 	original := imageMetadata(body, suffix, w, h)
-	if max(w, h) <= MaxStoredSide && w*h <= MaxStoredPixels && len(body) <= MaxStoredBytes {
+	if WithinStoredLimits(int64(len(body)), int64(w), int64(h)) {
 		return preparedImage{stored: original, original: original, body: body}, nil
 	}
 	if format == "jpeg" {

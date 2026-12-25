@@ -88,6 +88,9 @@ func (j *ChannelJobs) SaveShellJob(ctx context.Context, scope conversation.Shell
 		return nil
 	}
 	if job.State == conversation.ShellRunning {
+		if err := validateShellJobOutput(job.Stdout, job.Stderr); err != nil {
+			return err
+		}
 		return h.store.queries.SaveRunningJobOutput(ctx, db.SaveRunningJobOutputParams{
 			Stdout: job.Stdout, Stderr: job.Stderr, Truncated: sqliteBool(job.Truncated),
 			ConversationID: h.scope.id, Generation: scope.Generation, JobID: job.ID,

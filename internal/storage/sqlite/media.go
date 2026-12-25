@@ -78,6 +78,9 @@ func (c imageCatalog) RegisterContent(ctx context.Context, image vision.ContentR
 	if !vision.IsID(image.ID()) {
 		return vision.ErrInvalidID
 	}
+	if !vision.WithinStoredLimits(image.Size, int64(image.Width), int64(image.Height)) {
+		return vision.ErrImageMismatch
+	}
 	return changed(c.store.queries.RegisterImage(ctx, db.RegisterImageParams{
 		ConversationID: c.scope.id, ImageID: image.ID(), Digest: image.Digest, Format: strings.TrimPrefix(image.Suffix, "."),
 		SizeBytes: image.Size, Width: int64(image.Width), Height: int64(image.Height),
@@ -91,6 +94,9 @@ func (c imageCatalog) LookupContent(ctx context.Context, id string) (vision.Cont
 	}
 	if err != nil {
 		return vision.ContentRecord{}, fmt.Errorf("read conversation image metadata: %w", err)
+	}
+	if !vision.WithinStoredLimits(row.SizeBytes, row.Width, row.Height) {
+		return vision.ContentRecord{}, vision.ErrImageMismatch
 	}
 	sha1, _, _ := strings.Cut(id, ".")
 	return vision.ContentRecord{
