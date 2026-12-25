@@ -32,15 +32,16 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 }
 
 func (s *Store) setTicker(ctx context.Context, scope Scope, plan conversation.Ticker, origin int64) (err error) {
+	interval := plan.Interval()
 	defer func() {
 		servicelog.Debug(ctx, "ticker plan upsert finished", zap.Int64("conversation_id", scope.id), zap.String("name", plan.Name),
-			zap.String("description", plan.Description), zap.Time("next_at", plan.NextAt), zap.Int("interval_minutes", plan.IntervalMinutes),
+			zap.String("description", plan.Description), zap.Time("next_at", plan.NextAt), zap.Int64("interval_seconds", int64(interval/time.Second)),
 			zap.Any("expires_at", plan.ExpiresAt), zap.Any("command", plan.Command), zap.Bool("saved", err == nil), zap.Error(err))
 	}()
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	if !conversation.ValidTickerName(plan.Name) || plan.IntervalMinutes < 3 || plan.IntervalMinutes > 30*24*60 ||
+	if !conversation.ValidTickerName(plan.Name) || interval < conversation.MinTickerInterval || interval > conversation.MaxTickerInterval ||
 		!tickerTimeInRange(plan.NextAt) ||
 		(plan.Command != nil && !conversation.ValidTickerShellCommand(*plan.Command)) ||
 		strings.TrimSpace(plan.Description) != plan.Description || plan.Description == "" ||
@@ -69,7 +70,7 @@ func (s *Store) setTicker(ctx context.Context, scope Scope, plan conversation.Ti
 		}
 		return q.UpsertTicker(ctx, db.UpsertTickerParams{
 			ConversationID: scope.id, Name: plan.Name, Description: plan.Description,
-			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry), Command: nullString(plan.Command), OriginTurnID: origin,
+			IntervalNs: int64(interval), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry), Command: nullString(plan.Command), OriginTurnID: origin,
 		})
 	})
 }
@@ -96,8 +97,9 @@ func (s *Store) ListTickers(ctx context.Context, scope Scope) ([]conversation.Ti
 	}
 	var plans []conversation.Ticker
 	for _, row := range rows {
+		minutes, seconds := conversation.NewTickerInterval(time.Duration(row.IntervalNs))
 		plan := conversation.Ticker{
-			Name: row.Name, Description: row.Description, IntervalMinutes: int(row.IntervalNs / int64(time.Minute)),
+			Name: row.Name, Description: row.Description, IntervalMinutes: minutes, IntervalSeconds: seconds,
 			NextAt: time.Unix(0, row.NextAt).UTC(),
 		}
 		if row.ExpiresAt.Valid {

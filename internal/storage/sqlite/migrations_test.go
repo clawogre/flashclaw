@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 )
 
@@ -214,4 +216,117 @@ func TestWorkspaceMigrationsKeepRestartUpgradeContiguous(t *testing.T) {
 	var applied int
 	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version WHERE is_applied AND version_id>0`).Scan(&applied))
 	assert.Equal(t, len(entries), applied)
+}
+
+func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), Filename)
+	writer, _, err := openWriter(path, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	entries, err := workspaceMigrations.ReadDir("migrations")
+	require.NoError(t, err)
+	prior := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() == "00014_ticker_seconds.sql" {
+			break
+		}
+		name := "migrations/" + entry.Name()
+		data, err := workspaceMigrations.ReadFile(name)
+		require.NoError(t, err)
+		prior[name] = &fstest.MapFile{Data: data}
+	}
+	require.Len(t, prior, 13)
+	require.NoError(t, prepareSchema(ctx, writer, prior, path, true))
+	_, err = writer.ExecContext(ctx, `
+		INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)
+		VALUES (1,'telegram','bot:1','2','3','private');
+		INSERT INTO conversations (id,chat_id,external_thread_key) VALUES (1,1,'root');
+		INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at,expires_at,command,origin_turn_id)
+		VALUES (1,'legacy','legacy timer',180000000000,900000000000,1080000000000,'echo fixture',42);
+		INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,origin_turn_id)
+		VALUES (1,'legacy','pending before migration',300000000000,0,42);`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	store, err := OpenExisting(ctx, path)
+	require.NoError(t, err)
+	defer store.Close()
+	scope, err := store.Lookup(ctx, Identity{Channel: "telegram", Connector: "bot:1", Principal: "2", Chat: "3", ChatKind: "private", Thread: "root"}, allowFixture)
+	require.NoError(t, err)
+	plans, err := store.ListTickers(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.Ticker{{Name: "legacy", Description: "legacy timer", IntervalMinutes: 3,
+		NextAt: time.Unix(900, 0).UTC(), ExpiresAt: new(time.Unix(1080, 0).UTC()), Command: new("echo fixture")}}, plans)
+	var origin, pending int
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT origin_turn_id FROM session_tickers WHERE name='legacy'`).Scan(&origin))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*) FROM ticker_events WHERE ticker_name='legacy' AND origin_turn_id=42`).Scan(&pending))
+	require.Equal(t, 42, origin)
+	require.Equal(t, 1, pending)
+
+	// The database guards forward progress, not product policy. Keep the
+	// actual timer creation API strict even when the backing table is relaxed.
+	const probe = `INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at)
+		VALUES (1,'constraint-probe','fixture',?,0)`
+	for _, interval := range []time.Duration{time.Second, 31 * 24 * time.Hour} {
+		_, err := store.db.ExecContext(ctx, probe, int64(interval))
+		require.NoError(t, err)
+		_, err = store.db.ExecContext(ctx, `DELETE FROM session_tickers WHERE name='constraint-probe'`)
+		require.NoError(t, err)
+		minutes, seconds := conversation.NewTickerInterval(interval)
+		require.ErrorContains(t, store.SetTicker(ctx, scope, conversation.Ticker{Name: "constraint-probe", Description: "fixture",
+			IntervalMinutes: minutes, IntervalSeconds: seconds, NextAt: time.Unix(600, 0)}), "invalid ticker plan")
+	}
+	for _, interval := range []int64{0, -1} {
+		_, err := store.db.ExecContext(ctx, probe, interval)
+		require.ErrorContains(t, err, "CHECK constraint failed")
+	}
+
+	due := time.Unix(600, 0).UTC()
+	require.NoError(t, store.SetTicker(ctx, scope, conversation.Ticker{Name: "seconds", Description: "second-scale fixture", IntervalSeconds: 30, NextAt: due}))
+	for _, tc := range []struct {
+		at    time.Time
+		count int
+	}{{due.Add(-time.Second), 0}, {due, 1}, {due.Add(29 * time.Second), 0}, {due.Add(30 * time.Second), 1}} {
+		fired, err := store.FireTickers(ctx, scope, tc.at, 8)
+		require.NoError(t, err)
+		require.Equal(t, tc.count, fired)
+	}
+	plans, err = store.ListTickers(ctx, scope)
+	require.NoError(t, err)
+	require.Len(t, plans, 2)
+	for _, plan := range plans {
+		if plan.Name == "seconds" {
+			require.Equal(t, 30, plan.IntervalSeconds)
+			require.Zero(t, plan.IntervalMinutes)
+			require.Equal(t, due.Add(time.Minute), plan.NextAt)
+		}
+	}
+
+	// An old binary cannot just open the forward-migrated database. The
+	// explicit Down migration must leave incompatible plans untouched.
+	require.Error(t, prepareSchema(ctx, store.db, prior, path, false))
+	source, err := fs.Sub(workspaceMigrations, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, source, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.Down(ctx)
+	require.ErrorContains(t, err, "CHECK constraint failed")
+	current, _, err := provider.GetVersions(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 14, current)
+	var stillStored int64
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT interval_ns FROM session_tickers WHERE name='seconds'`).Scan(&stillStored))
+	require.EqualValues(t, 30*time.Second, stillStored)
+
+	// This fixture explicitly removes the incompatible plan; do not do this
+	// implicitly in a migration or use a real workspace database in the test.
+	_, err = store.db.ExecContext(ctx, `DELETE FROM session_tickers WHERE name='seconds'`)
+	require.NoError(t, err)
+	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	require.NoError(t, prepareSchema(ctx, store.db, prior, path, false))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT origin_turn_id FROM session_tickers WHERE name='legacy'`).Scan(&origin))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*) FROM ticker_events WHERE ticker_name='legacy' AND origin_turn_id=42`).Scan(&pending))
+	require.Equal(t, 42, origin)
+	require.Equal(t, 1, pending)
 }

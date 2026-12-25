@@ -1,6 +1,7 @@
 package chatcommands
 
 import (
+	"fmt"
 	"iter"
 	"strings"
 	"time"
@@ -17,6 +18,21 @@ func TickerTime(at, now time.Time) string {
 		return at.Format("今天 15:04")
 	}
 	return at.Format(date + " 15:04")
+}
+
+func TickerInterval(interval time.Duration) string {
+	if interval%time.Minute == 0 {
+		return fmt.Sprintf("%d 分钟", interval/time.Minute)
+	}
+	return fmt.Sprintf("%d 秒", interval/time.Second)
+}
+
+// TickerScheduledTime shows seconds where a minute-only label is ambiguous.
+func TickerScheduledTime(at, now time.Time, interval time.Duration) string {
+	if interval%time.Minute == 0 {
+		return TickerTime(at, now)
+	}
+	return TickerTime(at, now) + at.In(turnprogress.BeijingLocation).Format(":05")
 }
 
 // TickerReplyParts splits plain lists at rune boundaries while preserving
