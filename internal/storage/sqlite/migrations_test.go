@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 )
 
@@ -214,4 +216,71 @@ func TestWorkspaceMigrationsKeepRestartUpgradeContiguous(t *testing.T) {
 	var applied int
 	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version WHERE is_applied AND version_id>0`).Scan(&applied))
 	assert.Equal(t, len(entries), applied)
+}
+
+func TestTickerSecondMigrationPreservesAndFiresSchedules(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), Filename)
+	writer, _, err := openWriter(path, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	entries, err := workspaceMigrations.ReadDir("migrations")
+	require.NoError(t, err)
+	prior := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() == "00014_ticker_seconds.sql" {
+			break
+		}
+		name := "migrations/" + entry.Name()
+		data, err := workspaceMigrations.ReadFile(name)
+		require.NoError(t, err)
+		prior[name] = &fstest.MapFile{Data: data}
+	}
+	require.Len(t, prior, 13)
+	require.NoError(t, prepareSchema(ctx, writer, prior, path, true))
+	_, err = writer.ExecContext(ctx, `
+		INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)
+		VALUES (1,'telegram','bot:1','2','3','private');
+		INSERT INTO conversations (id,chat_id,external_thread_key) VALUES (1,1,'root');
+		INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at,expires_at,command,origin_turn_id)
+		VALUES (1,'legacy','legacy timer',180000000000,900000000000,1080000000000,'echo fixture',42);
+		INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,origin_turn_id)
+		VALUES (1,'legacy','pending before migration',300000000000,0,42);`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	store, err := OpenExisting(ctx, path)
+	require.NoError(t, err)
+	defer store.Close()
+	scope, err := store.Lookup(ctx, Identity{Channel: "telegram", Connector: "bot:1", Principal: "2", Chat: "3", ChatKind: "private", Thread: "root"}, allowFixture)
+	require.NoError(t, err)
+	plans, err := store.ListTickers(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.Ticker{{Name: "legacy", Description: "legacy timer", IntervalMinutes: 3,
+		NextAt: time.Unix(900, 0).UTC(), ExpiresAt: new(time.Unix(1080, 0).UTC()), Command: new("echo fixture")}}, plans)
+	var origin, pending int
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT origin_turn_id FROM session_tickers WHERE name='legacy'`).Scan(&origin))
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*) FROM ticker_events WHERE ticker_name='legacy' AND origin_turn_id=42`).Scan(&pending))
+	require.Equal(t, 42, origin)
+	require.Equal(t, 1, pending)
+
+	due := time.Unix(600, 0).UTC()
+	require.NoError(t, store.SetTicker(ctx, scope, conversation.Ticker{Name: "seconds", Description: "second-scale fixture", IntervalSeconds: 30, NextAt: due}))
+	for _, tc := range []struct {
+		at    time.Time
+		count int
+	}{{due.Add(-time.Second), 0}, {due, 1}, {due.Add(29 * time.Second), 0}, {due.Add(30 * time.Second), 1}} {
+		fired, err := store.FireTickers(ctx, scope, tc.at, 8)
+		require.NoError(t, err)
+		require.Equal(t, tc.count, fired)
+	}
+	plans, err = store.ListTickers(ctx, scope)
+	require.NoError(t, err)
+	require.Len(t, plans, 2)
+	for _, plan := range plans {
+		if plan.Name == "seconds" {
+			require.Equal(t, 30, plan.IntervalSeconds)
+			require.Zero(t, plan.IntervalMinutes)
+			require.Equal(t, due.Add(time.Minute), plan.NextAt)
+		}
+	}
 }

@@ -133,11 +133,11 @@ func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key)
 	var plain bool
 	fmt.Fprintf(&text, "🗓️ 当前聊天的定时器（%d 个）", len(result.Tickers))
 	for _, ticker := range result.Tickers {
-		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %d 分钟\n下次：%s", ticker.Name, ticker.IntervalMinutes, chatcommands.TickerTime(ticker.NextAt, now))
+		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %s\n下次：%s", ticker.Name, chatcommands.TickerInterval(ticker.Interval()), chatcommands.TickerScheduledTime(ticker.NextAt, now, ticker.Interval()))
 		if ticker.ExpiresAt == nil {
 			text.WriteString("\n到期时间：永久")
 		} else {
-			fmt.Fprintf(&text, "\n到期：%s", chatcommands.TickerTime(*ticker.ExpiresAt, now))
+			fmt.Fprintf(&text, "\n到期：%s", chatcommands.TickerScheduledTime(*ticker.ExpiresAt, now, ticker.Interval()))
 		}
 		text.WriteString("\n" + ticker.Description)
 		chatcommands.AppendTickerCommand(&text, ticker)
