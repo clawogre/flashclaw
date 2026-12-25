@@ -46,6 +46,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 		{name: "other sender scope", group: true, foreign: "sender"},
 		{name: "Telegram", group: true, foreign: "Telegram"},
 		{name: "raw path", group: true, foreign: "path"},
+		{name: "non-string image ID", group: true, foreign: "type"},
 		{name: "unlisted group", group: true, reject: "chat"},
 		{name: "unconfigured sender", group: true, reject: "sender"},
 		{name: "unstructured mention", group: true, reject: "mention"},
@@ -89,6 +90,8 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				}
 
 				requested = seed(bindFeishuFixture(t, channels, other).Images)
+			case "type":
+				seed(session.Images)
 			case "path":
 				id := seed(session.Images)
 				requested = filepath.Join(dir, "image", id[:2], id)
@@ -98,7 +101,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					requested = seed(session.Images)
 				}
 			}
-			if tc.foreign != "" && tc.foreign != "path" {
+			if tc.foreign != "" && tc.foreign != "path" && tc.foreign != "type" {
 				// Populate the local catalog with a different image so the model can
 				// attempt a scoped lookup without making a foreign image available.
 				var local bytes.Buffer
@@ -155,6 +158,9 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					if requests == 1 {
 						lookups++
 						args := fmt.Sprintf(`{"image_id":%q}`, requested)
+						if tc.foreign == "type" {
+							args = `{"image_id":123}`
+						}
 						return imageLookupResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"fixture_lookup","type":"function","function":{"name":"get_image","arguments":%q}}]}}]}`, args)), nil
 					}
 					for _, message := range req.Messages {
@@ -242,7 +248,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				result := turns[0].ToolRounds[0].Calls[0].Result
 				require.NotNil(t, result)
 				expected := vision.ErrImageNotFound
-				if tc.foreign == "path" {
+				if tc.foreign == "path" || tc.foreign == "type" {
 					expected = vision.ErrInvalidID
 				}
 				assert.Equal(t, wireOutput, *result)
@@ -251,6 +257,8 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				assert.Contains(t, failure.Error, expected.Error())
 				if tc.foreign == "path" {
 					assert.Contains(t, failure.Error, "import_image")
+				} else if tc.foreign == "type" {
+					assert.Contains(t, failure.Error, "string image_id")
 				}
 			case tc.unavailable:
 				assert.Zero(t, requests)
