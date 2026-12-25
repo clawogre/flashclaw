@@ -18,6 +18,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
 
@@ -289,14 +290,24 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	calls, err := choice.toolCalls()
-	if err != nil || (len(calls) != 0 && !strict) {
+	if err != nil {
 		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	for _, call := range calls {
+		if operation == "model.complete" && (!strings.HasPrefix(strings.TrimSpace(call.Function.Arguments), "{") || !json.Valid([]byte(call.Function.Arguments))) {
+			tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
 		if strings.Contains(call.ID, c.token) || strings.Contains(call.Function.Name, c.token) ||
 			unsafeCopilotArguments(json.RawMessage(call.Function.Arguments), c.token) {
 			return openAIChoice{}, errInvalidOpenAIToolCall
 		}
+	}
+	if len(calls) != 0 && !strict {
+		if operation == "model.complete" && !conversation.IsIncognito(ctx) {
+			tools.ReportInvalidToolCall(ctx, calls[0].Function.Name, calls[0].Function.Arguments)
+		}
+		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	if strings.Contains(choice.Message.Content, c.token) {
 		return openAIChoice{}, errCopilotStream

@@ -112,7 +112,7 @@ func discoverSkills(workspace string) ([]skillSummary, error) {
 
 func loadSkill(workspace string, a LoadSkillArgs) (any, error) {
 	if !validSkillName(a.Name) {
-		return nil, errors.New("name must be a safe skill directory name")
+		return nil, invalidArgumentsError("name must be a safe skill directory name")
 	}
 	limit, err := textLimit(a.MaxChars)
 	if err != nil {

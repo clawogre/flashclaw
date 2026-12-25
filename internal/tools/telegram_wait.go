@@ -82,9 +82,11 @@ func withWait(ctx context.Context, channel string, def Definition, wait func(con
 		input.Seconds = waitDefaultSeconds
 		if len(args) > 1<<20 || !strings.HasPrefix(strings.TrimSpace(args), "{") ||
 			jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil {
+			reportInvalidArguments(ctx)
 			return TurnResult{Output: resultJSON(nil, errors.New("wait_for arguments must be one JSON object matching the tool schema"))}
 		}
 		if input.Seconds < waitMinSeconds || input.Seconds > waitMaxSeconds {
+			reportInvalidArguments(ctx)
 			return TurnResult{Output: resultJSON(nil, fmt.Errorf("seconds must be an integer from %d to %d", waitMinSeconds, waitMaxSeconds))}
 		}
 		started := time.Now()

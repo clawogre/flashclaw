@@ -50,7 +50,7 @@ func recoveryReceipt(progress acknowledgedProgress) conversation.RecoveryProgres
 		return conversation.RecoveryProgress{}
 	}
 	text := progress.Text
-	if len(progress.formatting.Summary) > 0 {
+	if len(progress.formatting.Summary) > 0 || len(progress.formatting.InvalidTool) > 0 {
 		data, _ := json.Marshal(progress.formatting)
 		text = progressReceiptV2 + string(data) + "\n" + text
 	} else if len(progress.formatting.Literal) > 0 {
@@ -77,7 +77,7 @@ func decodeProgressReceipt(previous conversation.RecoveryProgress) (conversation
 		return conversation.RecoveryProgress{}, progressFormatting{}
 	}
 	maxLine := strings.Count(text, "\n")
-	for _, lines := range [][]int{formatting.Literal, formatting.Summary} {
+	for _, lines := range [][]int{formatting.Literal, formatting.Summary, formatting.InvalidTool} {
 		last := -1
 		for _, line := range lines {
 			if line <= last || line > maxLine {

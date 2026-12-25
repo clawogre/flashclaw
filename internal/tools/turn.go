@@ -170,13 +170,13 @@ var telegramDefinitions = slices.Concat(definitions, []Definition{
 func WithDoNothing(ctx context.Context, finish func(string)) context.Context {
 	var completed bool
 	ctx = conversation.WithSilentCompletion(ctx, func() bool { return completed })
-	return withTurnTool(ctx, turnTool{def: doNothing, terminal: true, execute: func(_ context.Context, args string) TurnResult {
+	return withTurnTool(ctx, turnTool{def: doNothing, terminal: true, execute: func(ctx context.Context, args string) TurnResult {
 		var terminal *TerminalReply
-		output := invoke(args, func(input struct {
+		output := invoke(ctx, args, func(input struct {
 			Reason string `json:"reason"`
 		}) (any, error) {
 			if strings.TrimSpace(input.Reason) == "" {
-				return nil, errors.New("reason must be a nonblank string")
+				return nil, invalidArgumentsError("reason must be a nonblank string")
 			}
 			completed = true
 			finish(input.Reason)
@@ -289,7 +289,15 @@ func (t *TurnTools) ExecuteLogged(ctx context.Context, call conversation.ToolCal
 }
 
 func (t *TurnTools) execute(ctx context.Context, name, args string, log func(string, string)) TurnResult {
+	reportInvalid := func() {
+		if ctx.Err() == nil {
+			reportInvalidToolCall(t.ctx, ctx, name, args)
+		}
+	}
 	skip := func(reason string, err error) TurnResult {
+		if reason == "unknown_tool" || reason == "tool_unavailable" {
+			reportInvalid()
+		}
 		if log != nil {
 			log("skipped", reason)
 		}
@@ -335,6 +343,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		if log != nil {
 			log("started", "")
 		}
+		callCtx = withInvalidArgumentsReporter(callCtx, reportInvalid)
 		result := tool.execute(callCtx, args)
 		if log != nil {
 			log("returned", "")
@@ -355,6 +364,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		if log != nil {
 			log("started", "")
 		}
+		callCtx = withInvalidArgumentsReporter(callCtx, reportInvalid)
 		output := t.base.Execute(callCtx, name, args)
 		if log != nil {
 			log("returned", "")

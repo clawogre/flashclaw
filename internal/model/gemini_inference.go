@@ -17,6 +17,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
 
@@ -226,7 +227,11 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		return choice, errGeminiStream
 	}
 	choice, err = readGeminiStream(resp.Body, name, generation,
-		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt)
+		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt, func(name, args string) {
+			if operation == "model.complete" {
+				tools.ReportInvalidToolCall(ctx, name, args)
+			}
+		})
 	if requestCtx.Err() != nil {
 		return openAIChoice{}, requestCtx.Err()
 	}
@@ -237,6 +242,10 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		return choice, err
 	}
 	if len(choice.gemini.calls) > 0 && !strict {
+		if operation == "model.complete" {
+			call := choice.gemini.calls[0]
+			tools.ReportInvalidToolCall(ctx, call.Name, string(call.Args))
+		}
 		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	phase = "validate_response"
@@ -283,7 +292,7 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func readGeminiStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
+func readGeminiStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt, rejectCall func(string, string)) (openAIChoice, error) {
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
 	if !unbounded {
@@ -385,6 +394,7 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 					(len(f.WillContinue) != 0 && string(f.WillContinue) != "false") ||
 					jsonv2.Unmarshal(f.Args, &obj) != nil || obj == nil ||
 					(f.ID != "" && (seenIDs[f.ID] || strings.TrimSpace(f.ID) != f.ID)) {
+					rejectCall(f.Name, string(f.Args))
 					return openAIChoice{}, errInvalidOpenAIToolCall
 				}
 				if len(calls) == 0 {

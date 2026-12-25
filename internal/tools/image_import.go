@@ -49,6 +49,7 @@ func importImageResult(ctx context.Context, store vision.Storage, base ToolSet, 
 	}
 	if len(args) > 1<<20 || jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil ||
 		strings.TrimSpace(input.Path) == "" || strings.Contains(input.Path, "://") {
+		reportInvalidArguments(ctx)
 		return output("invalid_path")
 	}
 	workspace, _ := ctx.Value(imageImportWorkspaceKey{}).(string)
@@ -64,6 +65,7 @@ func importImageResult(ctx context.Context, store vision.Storage, base ToolSet, 
 	}
 	path, err := workspaceFilePath(workspace, path)
 	if err != nil {
+		reportInvalidArguments(ctx)
 		return output("invalid_path")
 	}
 	info, err := os.Stat(path)

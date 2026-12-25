@@ -37,7 +37,7 @@ func (r *Registry) executeFile(ctx context.Context, name, args string, telegramI
 	}
 	switch name {
 	case readFileDefinition.Name:
-		return invoke(args, func(a ReadArgs) (any, error) {
+		return invoke(ctx, args, func(a ReadArgs) (any, error) {
 			if a.Path != "" {
 				reportActivity(ctx, name, activityPreview(a.Path))
 			}
@@ -47,7 +47,7 @@ func (r *Registry) executeFile(ctx context.Context, name, args string, telegramI
 			return readFile(r.workspace, a)
 		})
 	case writeFileDefinition.Name:
-		return invoke(args, func(a WriteArgs) (any, error) {
+		return invoke(ctx, args, func(a WriteArgs) (any, error) {
 			if a.Path != "" && a.Content != nil {
 				reportActivity(ctx, name, activityPreview(a.Path))
 			}

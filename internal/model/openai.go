@@ -194,6 +194,13 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
+	if p.gemini != nil {
+		ctx = tools.WithInvalidToolCallSecrets(ctx, p.gemini.key)
+	} else if p.copilotInference != nil {
+		ctx = tools.WithInvalidToolCallSecrets(ctx, p.copilotInference.token)
+	} else {
+		ctx = tools.WithInvalidToolCallSecrets(ctx, p.key)
+	}
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
@@ -300,9 +307,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 						calls[i].ID = call.ID
 					}
 					if used[call.ID] || !call.valid(allowed) {
+						tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
 						return errInvalidOpenAIToolCall
 					}
 					used[call.ID] = true
+				}
+			} else if !conversation.IsIncognito(ctx) && choice.Message.Role == "assistant" {
+				// Preserve the text-only protocol: observe unexpected calls
+				// without accepting them, executing them, or failing a reply.
+				if unexpected, parseErr := choice.toolCalls(); parseErr == nil && len(unexpected) != 0 {
+					tools.ReportInvalidToolCall(ctx, unexpected[0].Function.Name, unexpected[0].Function.Arguments)
 				}
 			}
 			if len(calls) == 0 && strings.TrimSpace(choice.Message.Content) == "" {

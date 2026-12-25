@@ -679,3 +679,13 @@ func TestProgressKeepsFullSummaryBeforeToolActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestFeishuInvalidToolProgressRendersInlineCode(t *testing.T) {
+	line := turnprogress.InvalidToolCallLine("unknown_tool", "{\"x\":\"`tag` <at id=all>\"}\n")
+	var card struct {
+		Body struct{ Elements []struct{ Content string } }
+	}
+	require.NoError(t, json.Unmarshal([]byte(progressContent("11:11:11 "+line)), &card))
+	require.Len(t, card.Body.Elements, 1)
+	assert.Equal(t, "`11:11:11` ❌ unknown\\_tool ``{\"x\":\"`tag` \\u003cat id=all\\u003e\"}``", card.Body.Elements[0].Content)
+}

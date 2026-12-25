@@ -20,6 +20,7 @@ type progressLine struct {
 	// summary instead of only its tail; the worker expands them in order.
 	segments           []string
 	literal            bool
+	invalidTool        bool
 	summary            bool
 	ticker             *tickerNotice
 	at                 time.Time
@@ -33,6 +34,7 @@ const (
 	progressPlain progressStyle = iota
 	progressLiteral
 	progressSummary
+	progressInvalidTool
 )
 
 // A progress message can outlive its segment. Keep its acknowledged text for

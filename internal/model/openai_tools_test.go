@@ -457,3 +457,23 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIRejectedToolCallReportsBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{{"not_a_tool", `{"x":1}`}, {"lookup", `{invalid`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := fakeOpenAICall("invalid", tc.args)
+			call.Function.Name = tc.name
+			p, _ := newMockOpenAI(t, func(int, openAIRequest) string { return fakeOpenAIBatch(call) })
+			stub := &openAIToolStub{}
+			p.tools = stub
+			var rejected [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
+				rejected = append(rejected, [2]string{name, args})
+			})
+			_, err := p.Complete(ctx, nil)
+			assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			assert.Empty(t, stub.calls)
+			assert.Equal(t, [][2]string{{tc.name, tc.args}}, rejected)
+		})
+	}
+}

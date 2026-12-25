@@ -149,6 +149,7 @@ func WithTelegramQuestion(ctx context.Context, stage func(TelegramQuestion) stri
 	return withTurnTool(ctx, turnTool{def: telegramQuestion, terminal: true, execute: func(ctx context.Context, args string) TurnResult {
 		q, err := parseQuestion(args)
 		if err != nil {
+			reportInvalidArguments(ctx)
 			return TurnResult{Output: resultJSON(nil, err)}
 		}
 		if ctx.Err() != nil {
@@ -218,6 +219,7 @@ func WithFeishuQuestion(ctx context.Context, send func(context.Context, Telegram
 	return withTurnTool(ctx, turnTool{def: def, terminal: true, execute: func(ctx context.Context, args string) TurnResult {
 		q, err := parseQuestion(args)
 		if err != nil {
+			reportInvalidArguments(ctx)
 			return TurnResult{Output: resultJSON(nil, err)}
 		}
 		if err := ctx.Err(); err != nil {

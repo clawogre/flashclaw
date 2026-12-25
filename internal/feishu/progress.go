@@ -308,6 +308,9 @@ func (b bot) startProgressHistoryFor(ctx context.Context, chat string, source pr
 		func(name, detail string) {
 			history.append(time.Now(), turnprogress.ToolActivityLine(name, detail), false)
 		},
+		func(name, args string) {
+			history.append(time.Now(), turnprogress.InvalidToolCallLine(name, args), false)
+		},
 		func(event conversation.CompactionProgress) {
 			history.append(time.Now(), turnprogress.CompactionLine(event), false)
 		},

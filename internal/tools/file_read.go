@@ -73,13 +73,13 @@ func readFile(workspace string, a ReadArgs) (any, error) {
 
 func workspaceFilePath(workspace, path string) (string, error) {
 	if path == "" {
-		return "", errors.New("path is required")
+		return "", invalidArgumentsError("path is required")
 	}
 	if filepath.IsAbs(path) {
 		return path, nil
 	}
 	if filepath.VolumeName(path) != "" {
-		return "", errors.New("path must be absolute or relative to the workspace")
+		return "", invalidArgumentsError("path must be absolute or relative to the workspace")
 	}
 	if workspace == "" {
 		workspace = "."
@@ -138,7 +138,7 @@ func textLimit(n *int) (int, error) {
 		return defaultTextChars, nil
 	}
 	if *n < 1 || *n > maxTextChars {
-		return 0, fmt.Errorf("max_chars must be between 1 and %d", maxTextChars)
+		return 0, invalidArgumentsError(fmt.Sprintf("max_chars must be between 1 and %d", maxTextChars))
 	}
 	return *n, nil
 }
@@ -157,17 +157,17 @@ func (p position) validate() error {
 		n++
 	}
 	if n > 1 {
-		return errors.New("choose at most one of start_line, start_char and start_text")
+		return invalidArgumentsError("choose at most one of start_line, start_char and start_text")
 	}
 	if p.line != nil && *p.line < 1 {
-		return errors.New("start_line must be positive")
+		return invalidArgumentsError("start_line must be positive")
 	}
 	if p.char != nil && *p.char < 1 {
-		return errors.New("start_char must be positive")
+		return invalidArgumentsError("start_char must be positive")
 	}
 	if p.text != nil {
 		if *p.text == "" {
-			return errors.New("start_text must not be empty")
+			return invalidArgumentsError("start_text must not be empty")
 		}
 		if err := checkText(*p.text); err != nil {
 			return fmt.Errorf("invalid start_text: %w", err)
