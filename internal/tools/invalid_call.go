@@ -94,8 +94,7 @@ type invalidArgumentsError string
 func (e invalidArgumentsError) Error() string { return string(e) }
 
 func observeArgumentError(ctx context.Context, err error) {
-	var invalid invalidArgumentsError
-	if errors.As(err, &invalid) {
+	if _, ok := errors.AsType[invalidArgumentsError](err); ok {
 		reportInvalidArguments(ctx)
 	}
 }
