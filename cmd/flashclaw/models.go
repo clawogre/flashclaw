@@ -349,7 +349,11 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	if err != nil {
 		return nil, err
 	}
-	budget := model.ImageRequestBudget{ChatTokenBudget: chatTokenBudget, MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
+	inputLimit, err := params.ImageInputBudget()
+	if err != nil {
+		return nil, err
+	}
+	budget := model.ImageRequestBudget{ChatTokenBudget: chatTokenBudget, InputTokenLimit: inputLimit, MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
 	if params.ReasoningEffort == "default" {
 		params.ReasoningEffort = ""
 	}

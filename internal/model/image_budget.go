@@ -20,6 +20,7 @@ func (*LocalImageRequestOverflow) Error() string { return "model image request e
 // ImageRequestBudget applies only to requests with native image parts.
 type ImageRequestBudget struct {
 	ChatTokenBudget            int64
+	InputTokenLimit            int64
 	MaxBytes                   int
 	UnknownModelTokensPerImage int
 	Logger                     *zap.Logger

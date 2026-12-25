@@ -98,26 +98,39 @@ func SplitModelRef(ref string) (provider, name string, ok bool) {
 }
 
 type Model struct {
-	Ref                  string    `yaml:"ref"`
-	ReasoningEffort      string    `yaml:"reasoning_effort"`
-	ImageRequestMaxBytes byteLimit `yaml:"image_request_max_bytes"`
-	ImageTokensPerImage  yaml.Node `yaml:"image_tokens_per_image"`
+	Ref                     string    `yaml:"ref"`
+	ReasoningEffort         string    `yaml:"reasoning_effort"`
+	ImageRequestMaxBytes    byteLimit `yaml:"image_request_max_bytes"`
+	ImageRequestTokenBudget yaml.Node `yaml:"image_request_token_budget"`
+	ImageTokensPerImage     yaml.Node `yaml:"image_tokens_per_image"`
 }
 
 // ImageTokenFallback validates the configured integer without YAML coercion.
 func (m Model) ImageTokenFallback() (int, error) {
-	node := &m.ImageTokensPerImage
+	var n int
+	if !decodeImageBudgetInt(&m.ImageTokensPerImage, &n) || n < 0 {
+		return 0, errors.New("image_tokens_per_image must be a nonnegative integer within range")
+	}
+	return n, nil
+}
+
+// ImageInputBudget returns an optional override for native-image chat requests.
+func (m Model) ImageInputBudget() (int64, error) {
+	var n int64
+	if !decodeImageBudgetInt(&m.ImageRequestTokenBudget, &n) || n < 0 {
+		return 0, errors.New("image_request_token_budget must be a nonnegative integer within range")
+	}
+	return n, nil
+}
+
+func decodeImageBudgetInt(node *yaml.Node, dst any) bool {
 	if node.Kind == 0 {
-		return 0, nil
+		return true
 	}
 	if node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
-	var n int
-	if node == nil || node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" || node.Decode(&n) != nil || n < 0 {
-		return 0, errors.New("image_tokens_per_image must be a nonnegative integer within range")
-	}
-	return n, nil
+	return node != nil && node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int" && node.Decode(dst) == nil
 }
 
 // byteLimit rejects YAML scalar coercions such as fractional values.
@@ -268,6 +281,9 @@ func Load(path string) (Config, error) {
 		}
 		if _, err := section.model.ImageTokenFallback(); err != nil {
 			return Config{}, explainYAMLError(path, yamlValueAt(section.model.ImageTokensPerImage, section.name+"."+err.Error()))
+		}
+		if _, err := section.model.ImageInputBudget(); err != nil {
+			return Config{}, explainYAMLError(path, yamlValueAt(section.model.ImageRequestTokenBudget, section.name+"."+err.Error()))
 		}
 	}
 	hasProviderKey := false

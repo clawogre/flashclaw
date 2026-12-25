@@ -198,7 +198,8 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	if err != nil {
 		return "", err
 	}
-	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	boundary, compactPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	recovery := NewRequestPrefixRecovery(compactPrefix)
 	input := openAIRequest{geminiThoughts: p.gemini != nil && geminiThoughtSummaries(p.name) && conversation.HasReasoningSummarySink(ctx), gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, ReasoningEffort: p.reasoningEffort, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
@@ -234,7 +235,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
-		return EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
+		return recovery.Encode(ctx, serialize, replacePrefix)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -320,6 +321,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
+			recovery.NextToolRound()
 			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
@@ -565,7 +567,7 @@ func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.
 		budget := r.imageBudget
 		if operation == "model.compaction" {
 			// Native Gemini compaction retains its existing visual checks.
-			budget.ChatTokenBudget = 0
+			budget.ChatTokenBudget, budget.InputTokenLimit = 0, 0
 		}
 		if err := budget.CheckImageTokens(r.Model, parts, r.wireRequest(false), r.textCounter); err != nil {
 			return nil, err

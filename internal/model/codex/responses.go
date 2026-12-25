@@ -133,7 +133,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", errors.New("expected Codex input to end with a user message or restart event")
 		}
 	}
-	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	boundary, compactPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	recovery := model.NewRequestPrefixRecovery(compactPrefix)
 	var ids conversation.ToolCallIDs
 	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary, conversation.ActiveRestartEvent(ctx))
 	if err != nil {
@@ -251,7 +252,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		req["instructions"] = prompt
 		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
-			return model.EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
+			return recovery.Encode(ctx, serialize, replacePrefix)
 		}
 		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
 			candidate := append(input, userInput(text))
@@ -325,6 +326,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}
+		recovery.NextToolRound()
 		historyCalls := codexHistoryCalls(calls)
 		record, err := conversation.RecordToolRound(ctx, completed.text, historyCalls)
 		if err != nil {

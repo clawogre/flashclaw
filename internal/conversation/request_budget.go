@@ -2,19 +2,26 @@ package conversation
 
 import (
 	"errors"
+	"fmt"
 
 	"go.uber.org/zap"
 )
 
 // RequestBudgetExceeded preserves the numbers compared at a real local limit.
-// Cause retains the existing error category and user-facing text.
+// Cause retains the existing error category and base error text.
 type RequestBudgetExceeded struct {
 	Cause        error
 	Check, Unit  string
 	Value, Limit int64
 }
 
-func (e *RequestBudgetExceeded) Error() string { return e.Cause.Error() }
+func (e *RequestBudgetExceeded) Error() string {
+	text := fmt.Sprintf("%s (budget_value=%d, budget_limit=%d, budget_unit=%s)", e.Cause, e.Value, e.Limit, e.Unit)
+	if e.Check == "image_request_estimate" && !errors.Is(e.Cause, ErrTickerRequestRoom) {
+		text += "; this is a local estimate, not the model context window; use fewer images or configure model.image_request_token_budget"
+	}
+	return text
+}
 func (e *RequestBudgetExceeded) Unwrap() error { return e.Cause }
 
 // TickerRequestOverBudget translates the provider error without losing its

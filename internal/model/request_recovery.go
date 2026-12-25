@@ -11,6 +11,33 @@ import (
 	"flashclaw/internal/servicelog"
 )
 
+// RequestPrefixRecovery allows one local recovery per tool round, not per
+// serialization attempt. Once prior history cannot shrink, do not try again.
+type RequestPrefixRecovery struct {
+	compact, available func() ([]conversation.Message, error)
+}
+
+func NewRequestPrefixRecovery(compact func() ([]conversation.Message, error)) *RequestPrefixRecovery {
+	r := &RequestPrefixRecovery{}
+	if compact != nil {
+		r.compact = func() ([]conversation.Message, error) {
+			prefix, err := compact()
+			if errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				r.compact = nil
+			}
+			return prefix, err
+		}
+		r.NextToolRound()
+	}
+	return r
+}
+
+func (r *RequestPrefixRecovery) NextToolRound() { r.available = r.compact }
+
+func (r *RequestPrefixRecovery) Encode(ctx context.Context, encode func() ([]byte, error), replace func([]conversation.Message) error) ([]byte, error) {
+	return EncodeWithPrefixRecovery(ctx, encode, &r.available, replace)
+}
+
 // EncodeWithPrefixRecovery retries serialization after replacing only the
 // prior-history prefix. It never retries a transport error.
 func EncodeWithPrefixRecovery(ctx context.Context, encode func() ([]byte, error), recoverPrefix *func() ([]conversation.Message, error), replace func([]conversation.Message) error) ([]byte, error) {
