@@ -13,9 +13,11 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"flashclaw/internal/conversation"
 )
 
-const maxShellOutputBytes = 16 << 10 // per stream
+const maxShellOutputBytes = conversation.MaxShellOutputBytes
 
 func runShellCommand(ctx context.Context, workspace, command string) (any, error) {
 	if err := ctx.Err(); err != nil {

@@ -44,6 +44,9 @@ func ShellJobProgressName(name string) string {
 	return name
 }
 
+// MaxShellOutputBytes caps each captured or persisted shell output stream.
+const MaxShellOutputBytes = 16 << 10
+
 type ShellJobOutput struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
