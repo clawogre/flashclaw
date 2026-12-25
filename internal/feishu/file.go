@@ -82,7 +82,22 @@ func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.R
 	if err := f.ensureFileToken(ctx); err != nil {
 		return nil, err
 	}
-	return f.openMessageResource(ctx, source, key, "file")
+	resp, err := f.openMessageResource(ctx, source, key, "file")
+	if !errors.Is(err, errResourceNeedsRange) {
+		return resp, err
+	}
+	part := extendedPart{source: source, key: key, kind: "file"}
+	reader := &rangedResource{open: func(header string) (*http.Response, error) {
+		return f.openExtendedResource(ctx, part, header)
+	}}
+	if err := reader.next(); err != nil {
+		return nil, err
+	}
+	if reader.total > maxFileDownload {
+		_ = reader.Close()
+		return nil, errFileDownloadLimit
+	}
+	return &http.Response{Body: reader, ContentLength: reader.total}, nil
 }
 
 func (f *fileIngress) ensureFileToken(ctx context.Context) error {
@@ -113,11 +128,22 @@ func (f *fileIngress) openMessageResource(ctx context.Context, source, key, kind
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK || (mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "") {
+		defer resp.Body.Close()
+		code := resourceErrorCode(ctx, resp)
+		if code == 234037 && resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+			return nil, errResourceNeedsRange
+		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusOK {
 			f.token = ""
 		}
-		_ = resp.Body.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, errFileUnavailable
+	}
+	if resp.Header.Get("Content-Range") != "" {
+		_ = resp.Body.Close()
+		return nil, errResourceRange
 	}
 	return resp, nil
 }

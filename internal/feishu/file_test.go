@@ -707,3 +707,52 @@ func (b fileFixtureBody) Close() error {
 	close(b.closed)
 	return nil
 }
+
+func TestFeishuOrdinaryFileFallsBackToRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentRange, body string
+		status                   int
+		want                     error
+	}{
+		{"complete", "bytes 0-3/4", "data", http.StatusPartialContent, nil},
+		{"missing bytes", "bytes 0-3/4", "bad", http.StatusPartialContent, io.ErrUnexpectedEOF},
+		{"wrong status", "bytes 0-3/4", "data", http.StatusOK, errResourceRange},
+		{"over limit", "bytes 0-31999999/1000000001", "", http.StatusPartialContent, errFileDownloadLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests []string
+			files := newFileIngress(fixtureConfig, "https://feishu.example.invalid", newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					return fixtureResponse(http.StatusOK, syntheticImageToken), nil
+				}
+				assert.Equal(t, "/open-apis/im/v1/messages/om_parent/resources/file_v3_fixture", r.URL.Path)
+				assert.Equal(t, "file", r.URL.Query().Get("type"))
+				assert.Equal(t, "Bearer synthetic-token", r.Header.Get("Authorization"))
+				rangeHeader := r.Header.Get("Range")
+				requests = append(requests, rangeHeader)
+				if rangeHeader == "" {
+					return fixtureResponse(http.StatusBadRequest, `{"code":234037,"msg":"fixture"}`), nil
+				}
+				return &http.Response{StatusCode: tc.status, ContentLength: -1, Header: http.Header{"Content-Range": {tc.contentRange}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})))
+			files.slots <- struct{}{}
+			resp, err := files.openFile(t.Context(), "om_parent", "file_v3_fixture")
+			require.Equal(t, []string{"", "bytes=0-31999999"}, requests)
+			if tc.want == errFileDownloadLimit || tc.want == errResourceRange {
+				require.ErrorIs(t, err, tc.want)
+				require.Nil(t, resp)
+				return
+			}
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.EqualValues(t, 4, resp.ContentLength)
+			body, err := io.ReadAll(resp.Body)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.body, string(body))
+			}
+		})
+	}
+}
