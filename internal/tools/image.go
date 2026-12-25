@@ -46,7 +46,7 @@ func retrieveImage(ctx context.Context, store vision.Storage, args string) TurnR
 				return TurnResult{Output: resultJSON(nil, ended), Err: ended}
 			}
 		}
-		var cause error = vision.ErrImageStoreUnavailable
+		cause := vision.ErrImageStoreUnavailable
 		switch {
 		case errors.Is(err, vision.ErrImageNotFound):
 			cause = fmt.Errorf("get_image: %w: %q; check the registered ID, or import the local image first", vision.ErrImageNotFound, id)
