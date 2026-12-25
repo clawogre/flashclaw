@@ -26,8 +26,9 @@ import (
 
 func TestFeishuFileIngress(t *testing.T) {
 	const (
-		fileBody = `{"file_key":"file_v3_fixture","file_name":"报告.pdf"}`
-		payload  = "synthetic-file-bytes"
+		fileBody   = `{"file_key":"file_v3_fixture","file_name":"报告.pdf"}`
+		payload    = "synthetic-file-bytes"
+		rangeTotal = resourceRangeSize + 4
 	)
 	pathLine := regexp.MustCompile(`(?m)^本地路径：(".*")$`)
 	for _, tc := range []struct {
@@ -39,8 +40,11 @@ func TestFeishuFileIngress(t *testing.T) {
 		removeParent                                         string
 		jsonError, directThenQuote, removeOriginal           bool
 		wantReuse, wantFallback                              bool
+		ranged, truncatedRange                               bool
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
+		{name: "ordinary file assembled from two ranges", chat: "oc_private", ranged: true, wantDownload: true, wantFile: true},
+		{name: "ordinary file with truncated second range", chat: "oc_private", ranged: true, truncatedRange: true, wantDownload: true, wantNotice: true},
 		{name: "recreate media", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media"},
 		{name: "recreate inbound", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media/inbound"},
 		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true, wantReaction: true},
@@ -103,6 +107,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
+			var ranges []string
 			var reacted atomic.Int32
 			wantSource := "om_first"
 			if tc.group && !tc.post && !tc.bareFile {
@@ -158,6 +163,36 @@ func TestFeishuFileIngress(t *testing.T) {
 						}
 						assert.True(t, r.Header.Get("Authorization") == "Bearer synthetic-token", "expected the fixture tenant token")
 						assert.Equal(t, "feishu.example.invalid", r.URL.Host)
+						if tc.ranged {
+							header := r.Header.Get("Range")
+							ranges = append(ranges, header)
+							if header == "" {
+								w.Header().Set("Content-Type", "application/json")
+								w.WriteHeader(http.StatusBadRequest)
+								_, _ = io.WriteString(w, `{"code":234037}`)
+								break
+							}
+							var start, end int
+							var body io.Reader
+							switch header {
+							case fmt.Sprintf("bytes=0-%d", resourceRangeSize-1):
+								end = resourceRangeSize - 1
+								body = io.LimitReader(syntheticRecording{}, resourceRangeSize)
+							case fmt.Sprintf("bytes=%d-%d", resourceRangeSize, rangeTotal-1):
+								start, end = resourceRangeSize, rangeTotal-1
+								if tc.truncatedRange {
+									body = strings.NewReader("ta")
+								} else {
+									body = strings.NewReader("tail")
+								}
+							default:
+								t.Errorf("unexpected Range %q", header)
+								w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+								return w.Result(), nil
+							}
+							return &http.Response{StatusCode: http.StatusPartialContent, ContentLength: int64(end - start + 1),
+								Header: http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", start, end, rangeTotal)}}, Body: io.NopCloser(body)}, nil
+						}
 						if tc.oversized {
 							return &http.Response{StatusCode: http.StatusOK, ContentLength: maxFileDownload + 1, Header: make(http.Header),
 								Body: io.NopCloser(strings.NewReader(payload))}, nil
@@ -325,6 +360,10 @@ func TestFeishuFileIngress(t *testing.T) {
 				wantDownloads++
 			}
 			assert.Equal(t, wantLookups, lookups)
+			if tc.ranged {
+				wantDownloads += 2
+				assert.Equal(t, []string{"", fmt.Sprintf("bytes=0-%d", resourceRangeSize-1), fmt.Sprintf("bytes=%d-%d", resourceRangeSize, rangeTotal-1)}, ranges)
+			}
 			assert.Equal(t, wantDownloads, downloads)
 			if tc.wantReaction {
 				assert.EqualValues(t, 1, reacted.Load(), "never react twice for the same turn")
@@ -357,6 +396,13 @@ func TestFeishuFileIngress(t *testing.T) {
 				entries, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "*"))
 				require.NoError(t, err)
 				assert.Empty(t, entries)
+				if tc.truncatedRange {
+					in, _ := classifyMessage(b.cfg, evt)
+					bound := bindFeishuFixture(t, b.storage, scopeFor(b.cfg, in))
+					_, parts, err := bound.MediaBundle(ctx, in.id, "")
+					require.NoError(t, err)
+					assert.Empty(t, parts)
+				}
 				return
 			}
 			require.Len(t, inputs, 1)
@@ -375,9 +421,22 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			assert.Contains(t, inputs[0], "文件名："+fmt.Sprintf("%q", name))
 			assert.NotContains(t, inputs[0], payload)
-			content, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, payload, string(content))
+			if tc.ranged {
+				f, err := os.Open(path)
+				require.NoError(t, err)
+				defer f.Close()
+				info, err := f.Stat()
+				require.NoError(t, err)
+				assert.EqualValues(t, rangeTotal, info.Size())
+				var boundary [5]byte
+				_, err = f.ReadAt(boundary[:], resourceRangeSize-1)
+				require.NoError(t, err)
+				assert.Equal(t, "\x00tail", string(boundary[:]))
+			} else {
+				content, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, payload, string(content))
+			}
 			if tc.wantReuse {
 				assert.Equal(t, originalPath, path)
 			} else if tc.wantFallback {
