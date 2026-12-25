@@ -28,18 +28,16 @@ func TestSummaryPreview(t *testing.T) {
 	nested := "**核对 `" + strings.Repeat("a", 94)
 	code := "``a ` " + strings.Repeat("x", 94)
 	closed := "**已闭合**" + strings.Repeat("x", 93)
-	spaces := "_" + strings.Repeat("山", 97) + "  "
-	escaped := `\*不是斜体 ` + strings.Repeat("山", 93)
-	identifier := "path_with_" + strings.Repeat("x", 90)
+	spaces := "__" + strings.Repeat("山", 96) + "  "
+	escaped := `\**` + strings.Repeat("山", 97)
+	identifier := "path__with__" + strings.Repeat("x", 88)
 	partialCloser := "**" + strings.Repeat("山", 97) + "*"
-	partialStrike := "~~" + strings.Repeat("x", 97) + "~"
-	closedStrike := "~~" + strings.Repeat("x", 96) + "~~"
-	loneTilde := "~" + strings.Repeat("x", 99)
-	const link = "[docs](https://example.org/_next/a)"
-	linked := link + strings.Repeat("x", 100-len(link))
-	strongLink := "**" + link + strings.Repeat("x", 98-len(link))
-	const nestedLink = `[**docs**](https://example.org/_next/(v1)\)/a)`
-	linkedNested := nestedLink + strings.Repeat("x", 100-len(nestedLink))
+	codeWithStars := "`**" + strings.Repeat("x", 97)
+	italic := "*" + strings.Repeat("x", 99)
+	underscoreItalic := "_" + strings.Repeat("x", 99)
+	strike := "~~" + strings.Repeat("x", 98)
+	const linkStart = "[docs](https://example.org/_"
+	link := linkStart + strings.Repeat("x", 100-len(linkStart))
 	for _, tc := range []struct{ name, text, want string }{
 		{"blank", " \r\n\t　\u2028", ""},
 		{"title", "\r\n　\u2028检查结果\n后文", "💭 检查结果"},
@@ -51,16 +49,15 @@ func TestSummaryPreview(t *testing.T) {
 		{"nested code in strong", nested + "继续`**", "💭 " + nested + "`**…"},
 		{"two backticks, single literal backtick", code + "x``", "💭 " + code + "``…"},
 		{"already closed", closed + "余", "💭 " + closed + "…"},
-		{"emphasis before trailing space", spaces + "余_", "💭 " + strings.TrimRight(spaces, " ") + "_  …"},
+		{"underscore bold before trailing space", spaces + "余__", "💭 " + strings.TrimRight(spaces, " ") + "__  …"},
 		{"escaped marker", escaped + "后文", "💭 " + escaped + "…"},
 		{"intraword underscores", identifier + "后文", "💭 " + identifier + "…"},
 		{"partial strong closer", partialCloser + "*余", "💭 " + partialCloser + "*…"},
-		{"partial strikethrough closer", partialStrike + "~after", "💭 " + partialStrike + "~…"},
-		{"closed strikethrough", closedStrike + "after", "💭 " + closedStrike + "…"},
-		{"lone tilde stays literal", loneTilde + "after", "💭 " + loneTilde + "…"},
-		{"link destination is not emphasis", linked + "tail", "💭 " + linked + "…"},
-		{"only close the style around the link", strongLink + "tail**", "💭 " + strongLink + "**…"},
-		{"link label and balanced destination", linkedNested + "tail", "💭 " + linkedNested + "…"},
+		{"stars inside code stay literal", codeWithStars + "x`", "💭 " + codeWithStars + "`…"},
+		{"single star does not open bold", italic + "余*", "💭 " + italic + "…"},
+		{"single underscore does not open bold", underscoreItalic + "余_", "💭 " + underscoreItalic + "…"},
+		{"strikethrough is not repaired", strike + "余~~", "💭 " + strike + "…"},
+		{"link is not repaired", link + "余)", "💭 " + link + "…"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, SummaryEntry(tc.text))
