@@ -255,9 +255,10 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				var failure struct{ Error string }
 				require.NoError(t, json.Unmarshal([]byte(wireOutput), &failure))
 				assert.Contains(t, failure.Error, expected.Error())
-				if tc.foreign == "path" {
+				switch tc.foreign {
+				case "path":
 					assert.Contains(t, failure.Error, "import_image")
-				} else if tc.foreign == "type" {
+				case "type":
 					assert.Contains(t, failure.Error, "string image_id")
 				}
 			case tc.unavailable:
