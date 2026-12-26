@@ -209,17 +209,16 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | --- | --- |
 | `workspace/` | `prompts/`、`skills/`、文档、配置模板，以及人工维护且经检查可跟踪的 `memory/MEMORY.md` |
 | `data/flashclaw.yaml` | 实际配置与 Telegram、模型、追踪等密钥；权限 `0600`，不进 Git |
-| `data/database/` | `flashclaw.sqlite3`、SQLite 边车、同级媒体和 Telegram 重启标记目录 |
+| `data/database/` | `flashclaw.sqlite3`、SQLite 边车；库内保存 Telegram 和飞书的续跑记录 |
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
 | `data/queue/trace-export/` | 远端追踪 主队列和重试队列 |
 | `viking://user/default/resources/fc/` | OpenViking 中的自动记忆条目（非本地目录） |
 | `data/log/` | [本机服务日志](service-logs.md) |
-| `data/media/` | Telegram 既有工作区媒体路径 |
+| `data/media/inbound/YYMMDD_hhmmss/` | Telegram 和飞书的新入站普通附件 |
+| `data/image/<前两位>/<图片ID>` | 两端的新图片 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
-显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
-
-正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库会在服务启动时自动迁移并保留数据，见[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。图片文件保存到 `<data-dir>/image/<前两位>/<图片ID>`。SQLite 按会话检查图片访问权限。Telegram 和飞书的新普通附件写入数据目录的 `media/inbound/YYMMDD_hhmmss/<文件名>`。SQLite 按会话核验已登记的附件引用。数据库同级已有的 `flashclaw.sqlite3.media/` 继续供旧附件和旧图片回读。Telegram 和飞书的正常停服续跑标记保存在同一 SQLite 库中。旧 Telegram 重启标记目录可人工清理，服务会保留目录原样。
+显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库会在服务启动时自动迁移并保留数据，见[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。SQLite 按会话核验已登记的图片及附件引用。旧 `flashclaw.sqlite3.media/` 中已登记的媒体仍可回读；旧 Telegram JSON 标记不再触发续跑。历史布局及备份见[单库切换指南](sqlite-cutover.md)。
 
 新附件、图片和自动生成的记忆在写入时按需创建所需的子目录。对有效数据目录，`write_file` 的 `create=true` 也会逐级创建缺失的真实父目录；数据目录本身须预先存在。覆盖和插入仍要求目标文件存在并通过版本检查。运行中的 SQLite 数据库和追踪队列依赖已打开的文件及其配套状态，删除后需按各自的恢复流程处理。已删除的 OAuth 凭据需要重新登录。
 
