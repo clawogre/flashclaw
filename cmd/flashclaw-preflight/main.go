@@ -15,11 +15,9 @@ import (
 	"flashclaw/internal/config"
 )
 
-const defaultDir = "/root/flashclaw/data"
-
 func configPath(pid string) (string, error) {
 	if pid == "0" {
-		return filepath.Join(defaultDir, config.DefaultPath), nil
+		return filepath.Join(config.DefaultDataDir, config.DefaultPath), nil
 	}
 	n, err := strconv.ParseUint(pid, 10, 31)
 	if err != nil || n == 0 {
@@ -40,7 +38,7 @@ func configPath(pid string) (string, error) {
 	}
 	flags := flag.NewFlagSet("running service", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	dir := flags.String("data-dir", defaultDir, "")
+	dir := flags.String("data-dir", config.DefaultDataDir, "")
 	flags.String("workspace", ".", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *dir == "" {
 		return "", errors.New("unrecognized running service flags")

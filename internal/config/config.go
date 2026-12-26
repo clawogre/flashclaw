@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	DefaultPath = "flashclaw.yaml"
-	maxFileSize = 64 << 10
+	DefaultPath    = "flashclaw.yaml"
+	DefaultDataDir = "/root/flashclaw/data/"
+	maxFileSize    = 64 << 10
 )
 
 type Config struct {
