@@ -11,7 +11,6 @@ import (
 	"flashclaw/internal/vision"
 )
 
-type modelImageKey struct{}
 type imageStoreKey struct{}
 type imageReplayOnlyKey struct{}
 type scopedImageReferencesKey struct{}
@@ -126,30 +125,6 @@ func ValidateImageIDs(ids []string) error {
 	return nil
 }
 
-// WithModelImage attaches an image to a single Complete call, whose final
-// message is the current user input. Set it only at the main model boundary,
-// not on a context used for history, compaction or memory summarization.
-func WithModelImage(ctx context.Context, image vision.Image) context.Context {
-	return context.WithValue(ctx, modelImageKey{}, image)
-}
-
-const imageHistoryMarker = "User provided an image in this turn; its pixels are not retained in conversation history."
-
-// Allow ten Telegram captions of up to 1024 UTF-16 units plus their labels.
-// ReplyWithImage supplies an already authorized normalized image to the current
-// main model call. History stores only a marker and, when present, the caption.
-func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision.Image) (string, error) {
-	if !img.Valid() {
-		return "", vision.ErrInvalidImage
-	}
-	caption = strings.TrimSpace(caption)
-	stored := imageHistoryMarker
-	if caption != "" {
-		stored += "\n\n" + caption
-	}
-	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil }, nil)
-}
-
 type imageGroupKey struct{}
 
 func (s *Session) ReplyWithTelegramImageGroup(ctx context.Context, caption string, ids []string, groupID string, images vision.Storage) (string, error) {
@@ -168,7 +143,7 @@ func (s *Session) ReplyWithTelegramMediaGroup(ctx context.Context, metadata stri
 		return "", vision.ErrImageStoreUnavailable
 	}
 	ctx = context.WithValue(WithImageStore(ctx, images), imageGroupKey{}, groupID)
-	return s.reply(ctx, metadata, metadata, nil, slices.Clone(ids))
+	return s.reply(ctx, metadata, metadata, slices.Clone(ids))
 }
 
 // ReplyWithImageID attaches a single image from the instance store.
@@ -188,23 +163,14 @@ func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []s
 		return "", vision.ErrImageStoreUnavailable
 	}
 	caption = strings.TrimSpace(caption)
-	return s.reply(WithImageStore(ctx, images), caption, caption, nil, slices.Clone(ids))
-}
-
-func withoutModelImage(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(modelImageKey{}).(vision.Image); ok {
-		return context.WithValue(ctx, modelImageKey{}, struct{}{})
-	}
-	return ctx
+	return s.reply(WithImageStore(ctx, images), caption, caption, slices.Clone(ids))
 }
 
 // TakeModelImages resolves typed references for this call, once per ID,
 // leaving transcript messages and persisted records unchanged. Callers reuse
 // the returned image parts across transport continuations of the same call.
-func TakeModelImages(ctx context.Context, messages []Message) (context.Context, map[int][]vision.ModelImage, error) {
+func TakeModelImages(ctx context.Context, messages []Message) (map[int][]vision.ModelImage, error) {
 	images := ImageStore(ctx)
-	legacy, hasLegacy := ctx.Value(modelImageKey{}).(vision.Image)
-	ctx = withoutModelImage(ctx)
 	var parts map[int][]vision.ModelImage
 	var cache map[string]vision.ModelImage
 	for index, message := range messages {
@@ -212,10 +178,10 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 			continue
 		}
 		if message.Role != "user" || message.ToolRound != nil {
-			return ctx, nil, errors.New("image requires a user message")
+			return nil, errors.New("image requires a user message")
 		}
 		if images == nil {
-			return ctx, nil, vision.ErrImageStoreUnavailable
+			return nil, vision.ErrImageStoreUnavailable
 		}
 		if parts == nil {
 			parts = make(map[int][]vision.ModelImage)
@@ -228,7 +194,7 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 				img, err := images.Get(ctx, id)
 				if err != nil {
 					endAttachment()
-					return ctx, nil, err
+					return nil, err
 				}
 				part = img.ForModel()
 				endAttachment()
@@ -237,19 +203,5 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 			parts[index] = append(parts[index], part)
 		}
 	}
-	if hasLegacy {
-		n := len(messages)
-		if n == 0 || messages[n-1].Role != "user" || messages[n-1].ToolRound != nil {
-			return ctx, nil, errors.New("image requires a current user message")
-		}
-		part := legacy.ForModel()
-		if part.DataURL() == "" {
-			return ctx, nil, vision.ErrInvalidImage
-		}
-		if parts == nil {
-			parts = make(map[int][]vision.ModelImage)
-		}
-		parts[n-1] = append(parts[n-1], part)
-	}
-	return ctx, parts, nil
+	return parts, nil
 }

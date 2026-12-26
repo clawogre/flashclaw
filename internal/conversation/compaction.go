@@ -56,7 +56,6 @@ func ImageCompactionPrompt(ctx context.Context) string {
 // TakeSummaryImages pairs every typed historical attachment with its own
 // label and resolves each distinct ID once for the request.
 func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string) (context.Context, []Message, map[int][]vision.ModelImage, error) {
-	ctx = withoutModelImage(ctx)
 	messages := make([]Message, 1, 1+len(imageIDs))
 	messages[0] = Message{Role: "user", Content: transcript}
 	for _, id := range imageIDs {
@@ -69,7 +68,7 @@ func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string
 		}
 		messages = append(messages, Message{Role: "user", Content: label, ImageIDs: []string{id}})
 	}
-	ctx, parts, err := TakeModelImages(ctx, messages)
+	parts, err := TakeModelImages(ctx, messages)
 	return ctx, messages, parts, err
 }
 
@@ -171,7 +170,6 @@ func (s *Session) Reset(ctx context.Context) error {
 // Compact summarizes raw turns visible in one snapshot if it can shorten the
 // text context or remove raw image attachments from active history.
 func (s *Session) Compact(ctx context.Context) (result CompactionResult, err error) {
-	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.compact", "")
 	defer func() { turn.End(err) }()
 	ctx, err = s.withSessionPrompt(ctx)

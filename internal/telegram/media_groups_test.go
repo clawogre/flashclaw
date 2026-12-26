@@ -138,7 +138,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	}
 	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		calls++
-		_, images, err := conversation.TakeModelImages(ctx, messages)
+		images, err := conversation.TakeModelImages(ctx, messages)
 		last := messages[len(messages)-1].Content
 		if err != nil || len(images) != 0 || !strings.Contains(last, "a.pdf") || strings.Index(last, "a.pdf") >= strings.Index(last, "b.png") {
 			t.Error("model didn't receive ordered document metadata only")

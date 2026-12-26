@@ -101,7 +101,7 @@ func (s *Session) ReplyAfterRestart(ctx context.Context, version string) (string
 		text += "。当前 FlashClaw 进程版本：" + version
 	}
 	ctx = context.WithValue(ctx, restartEventKey{}, text)
-	return s.reply(ctx, text, "Historical FlashClaw restart (platform event).", nil, nil)
+	return s.reply(ctx, text, "Historical FlashClaw restart (platform event).", nil)
 }
 
 type initialUserInputKey struct{}
@@ -115,7 +115,7 @@ func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, 
 	input = input.normalized()
 	text := input.ModelText()
 	ctx = context.WithValue(ctx, initialUserInputKey{}, initialUserInput{input: input})
-	return s.reply(ctx, text, text, nil, nil)
+	return s.reply(ctx, text, text, nil)
 }
 
 // ReplyWithAttachmentInput preserves generated file metadata alongside the
@@ -147,16 +147,16 @@ func (s *Session) ReplyWithMediaInput(ctx context.Context, input UserInput, atta
 	}
 	input.Text += attachment
 	ctx = context.WithValue(ctx, initialUserInputKey{}, initialUserInput{input: input, begin: begin})
-	return s.reply(ctx, input.Text, input.Text, nil, imageIDs)
+	return s.reply(ctx, input.Text, input.Text, imageIDs)
 }
 
 // ReplyWithAttachmentMetadata preserves complete runtime-generated group metadata.
 func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) (string, error) {
-	return s.reply(ctx, text, text, nil, nil)
+	return s.reply(ctx, text, text, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (string, error) {
-	return s.runReply(ctx, text, storedInput, image, imageIDs, nil)
+func (s *Session) reply(ctx context.Context, text, storedInput string, imageIDs []string) (string, error) {
+	return s.runReply(ctx, text, storedInput, imageIDs, nil)
 }
 
 type tickerModelFailure struct{ error }
@@ -175,7 +175,7 @@ func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch)
 	if prepare == nil {
 		return "", 0, errors.New("missing timer batch preparation")
 	}
-	reply, err := s.runReply(ctx, "", "", nil, nil, func(ctx context.Context, key Key, limit int) (string, func(context.Context) (int64, error), error) {
+	reply, err := s.runReply(ctx, "", "", nil, func(ctx context.Context, key Key, limit int) (string, func(context.Context) (int64, error), error) {
 		input, commit, err := prepare(ctx, key, limit)
 		if err != nil || commit == nil {
 			return input, nil, err
@@ -189,8 +189,8 @@ func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch)
 	return reply, id, err
 }
 
-func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, prepare PrepareTickerBatch) (reply string, err error) {
-	ctx = servicelog.WithTickerDispatch(withoutModelImage(ctx))
+func (s *Session) runReply(ctx context.Context, text, storedInput string, imageIDs []string, prepare PrepareTickerBatch) (reply string, err error) {
+	ctx = servicelog.WithTickerDispatch(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	ctx = tracing.WithConversationSession(s.WithSessionID(ctx), SessionID)
 	defer func() {
@@ -201,7 +201,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	if err != nil {
 		return "", err
 	}
-	if prepare == nil && text == "" && image == nil && len(imageIDs) == 0 {
+	if prepare == nil && text == "" && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
 	id, _ := ctx.Value(claimedShellTurnKey{}).(int64)
@@ -326,15 +326,6 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	}
 	validatedFinal := false
 	modelCtx := context.WithValue(ctx, validatedFinalKey{}, &validatedFinal)
-	if image != nil {
-		endAttachment := observeTurnPhase(ctx, TurnAttachment)
-		img, err := image(ctx)
-		endAttachment()
-		if err != nil {
-			return "", err
-		}
-		modelCtx = WithModelImage(modelCtx, img)
-	}
 	endModel := observeTurnPhase(ctx, TurnModel)
 	reply, err = s.model.Complete(modelCtx, request)
 	endModel()

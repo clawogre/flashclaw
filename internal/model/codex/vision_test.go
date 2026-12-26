@@ -32,7 +32,7 @@ import (
 func TestVisionRequestAndTraceIsolation(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
-	img, err := vision.Read(&buf)
+	img, err := vision.Read(bytes.NewReader(buf.Bytes()))
 	require.NoError(t, err)
 	wantURL := img.DataURL()
 	for _, backend := range []string{"openai", "codex"} {
@@ -120,8 +120,9 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				if backend == "codex" && tc.echo == "" && tc.calls == 2 {
 					ctx = conversation.WithReasoningSummarySink(ctx, func(string) {})
 				}
-				reply, err := provider.Complete(conversation.WithModelImage(ctx, img), []conversation.Message{
-					{Role: "user", Content: "old request"}, {Role: "assistant", Content: "old answer"}, {Role: "user", Content: tc.caption},
+				ctx, ids := storetest.ModelImage(t, ctx, bytes.NewReader(buf.Bytes()))
+				reply, err := provider.Complete(ctx, []conversation.Message{
+					{Role: "user", Content: "old request"}, {Role: "assistant", Content: "old answer"}, {Role: "user", Content: tc.caption, ImageIDs: ids},
 				})
 				switch {
 				case tc.echo == "text":
@@ -161,7 +162,7 @@ type imageBlindTool struct {
 }
 
 func (x *imageBlindTool) Execute(ctx context.Context, name, args string) string {
-	if _, parts, err := conversation.TakeModelImages(ctx, []conversation.Message{{Role: "user"}}); len(parts) != 0 || err != nil {
+	if parts, err := conversation.TakeModelImages(ctx, []conversation.Message{{Role: "user"}}); len(parts) != 0 || err != nil {
 		x.t.Fatal("tool context could access the original image")
 	}
 	return x.countTool.Execute(ctx, name, args)
@@ -249,18 +250,18 @@ func checkVisionRequest(t *testing.T, r *http.Request, backend, caption, wantURL
 	}
 }
 
-func TestVisionInputRejectsMissingCurrentUserMessage(t *testing.T) {
-	p := syntheticCodex(t, false, func(http.ResponseWriter, *http.Request) { t.Fatal("invalid vision context reached the transport") })
-	ctx := conversation.WithModelImage(context.Background(), vision.Image{})
-	for _, messages := range [][]conversation.Message{
-		nil,
-		{{Role: "assistant", Content: "prior result"}},
-		{{Role: "user", ToolRound: &conversation.ToolRound{}}},
-		{{Role: "user", Content: "empty image fixture"}},
+func TestVisionInputRejectsInvalidImageReferences(t *testing.T) {
+	p := syntheticCodex(t, false, func(http.ResponseWriter, *http.Request) { t.Fatal("invalid image reference reached the transport") })
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	ctx, ids := storetest.ModelImage(t, t.Context(), &pixels)
+	for _, message := range []conversation.Message{
+		{Role: "assistant", ImageIDs: ids},
+		{Role: "user", ToolRound: &conversation.ToolRound{}, ImageIDs: ids},
+		{Role: "user", ImageIDs: []string{strings.Repeat("a", 40) + ".png"}},
 	} {
-		if _, err := p.Complete(ctx, messages); err == nil {
-			t.Fatal("invalid vision context accepted")
-		}
+		_, err := p.Complete(ctx, []conversation.Message{message})
+		require.Error(t, err)
 	}
 }
 
@@ -592,10 +593,11 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 						t.Fatalf("failed image summary changed history: %+v, %v", state, requestErr)
 					}
 				} else {
+					message := conversation.Message{Role: "user", Content: "Fixture caption"}
 					if !tc.text {
-						ctx = conversation.WithModelImage(ctx, img)
+						ctx, message.ImageIDs = storetest.ModelImage(t, ctx, bytes.NewReader(fixture.Bytes()))
 					}
-					reply, requestErr = provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture caption"}})
+					reply, requestErr = provider.Complete(ctx, []conversation.Message{message})
 				}
 				var refusal *model.ImageInputUnsupportedError
 				if requestErr == nil || reply != "" || errors.As(requestErr, &refusal) != tc.want ||
@@ -617,8 +619,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&fixture)
-	require.NoError(t, err)
+	ctx, ids := storetest.ModelImage(t, t.Context(), &fixture)
 	var readErr error
 	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -628,9 +629,9 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 			return 0, readErr
 		}))}, nil
 	})
-	ctx, cancel := context.WithTimeout(conversation.WithModelImage(t.Context(), img), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo"}})
+	_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo", ImageIDs: ids}})
 	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400: provider diagnostic omitted (incomplete read)" {
 		t.Fatalf("image error read did not use the short independent deadline: request=%v, read=%v, caller=%v", err, readErr, ctx.Err())
 	}
@@ -714,12 +715,12 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 			}
 			ctx := conversation.WithImageStore(t.Context(), images)
 			messages := []conversation.Message{{Role: "user", Content: "Fixture reference image://literal.png"}}
-			imageCtx := conversation.WithModelImage(ctx, img)
-			_, err = provider.Complete(imageCtx, messages)
+			imageMessages := []conversation.Message{{Role: "user", Content: messages[0].Content, ImageIDs: []string{id}}}
+			_, err = provider.Complete(ctx, imageMessages)
 			require.NoError(t, err)
 			require.Equal(t, 1, calls, "default fallback must send the image request")
 			setBudget(model.ImageRequestBudget{MaxBytes: len(img.DataURL())})
-			_, err = provider.Complete(imageCtx, messages)
+			_, err = provider.Complete(ctx, imageMessages)
 			var byteOverflow *model.LocalImageRequestOverflow
 			require.ErrorAs(t, err, &byteOverflow)
 			require.Equal(t, 1, calls, "local byte overflow must not POST")

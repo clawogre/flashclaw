@@ -60,7 +60,7 @@ func quoteStoredShellCompletionInput(ctx context.Context, text string) string {
 // ReplyToShellCompletion starts a turn for an already claimed event.
 func (s *Session) ReplyToShellCompletion(ctx context.Context, event ShellCompletion) (string, error) {
 	live, history := shellCompletionInputs([]ShellCompletion{event})
-	return s.reply(ctx, addResumedDeliveryContext(ctx, live), history, nil, nil)
+	return s.reply(ctx, addResumedDeliveryContext(ctx, live), history, nil)
 }
 
 type claimedShellTurnKey struct{}

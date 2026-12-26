@@ -162,7 +162,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				if tc.pendingQuestion {
 					assert.Equal(t, 1, edits, "question should close before the model is called")
 				}
-				_, parts, err := conversation.TakeModelImages(ctx, messages)
+				parts, err := conversation.TakeModelImages(ctx, messages)
 				last := messages[len(messages)-1].Content
 				if !tc.document {
 					wantText := tc.caption

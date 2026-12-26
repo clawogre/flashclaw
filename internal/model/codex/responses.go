@@ -119,7 +119,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	defer func() { err = conversation.WorkInterruption(ctx, err) }()
 	ctx, turn := tracing.StartTurn(ctx, m.traceTurn("complete"), "")
 	defer func() { turn.End(err) }()
-	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
+	messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +141,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
-		_, urls, err := conversation.TakeModelImages(ctx, messages)
+		urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return nil
 	}
 	appendFollowUps := func(batch []conversation.Message) error {
-		_, parts, err := conversation.TakeModelImages(ctx, batch)
+		parts, err := conversation.TakeModelImages(ctx, batch)
 		if err != nil {
 			return err
 		}
