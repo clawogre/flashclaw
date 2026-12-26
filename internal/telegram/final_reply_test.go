@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 )
@@ -326,7 +327,7 @@ func TestFinalReplyReportsIndependentAttachmentOutcome(t *testing.T) {
 			core, logs := observer.New(zap.DebugLevel)
 			logger := zap.New(core)
 			ctx := servicelog.WithLogger(t.Context(), logger)
-			reply := finalReply{text: "fixture final", media: media, attachments: []outboundAttachment{{kind, "media/outbound/" + name, ""}}}
+			reply := finalReply{text: "fixture final", media: media, attachments: []artifact.Directive{{Kind: kind, Path: "media/outbound/" + name}}}
 			assert.False(t, deliverTurn(ctx, b, key, "answer", reply, nil, "attachment-fixture", logger))
 			assert.Equal(t, []string{"sendRichMessage", "sendMessage"}, calls)
 			if kind == "photo" {

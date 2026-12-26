@@ -16,7 +16,7 @@ type Directive struct {
 
 // Trailer reserves a single contiguous suffix of unindented
 // comment lines, separated from the reply by a blank line.
-func Trailer(reply string, maxFiles int) (text string, files []Directive, invalid bool) {
+func Trailer(reply string) (text string, files []Directive, invalid bool) {
 	if !strings.Contains(reply, Marker) {
 		return reply, nil, false
 	}
@@ -82,7 +82,7 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 	text = strings.TrimRight(visible.String(), " \t\r\n")
 	if first < 2 || strings.Trim(lines[first-1], " \t") != "" || strings.TrimSpace(text) == "" ||
 		strings.Trim(strings.Join(lines[end:], "\n"), " \t\n") != "" ||
-		end-first != len(markers) || maxFiles > 0 && len(markers) > maxFiles {
+		end-first != len(markers) {
 		return text, nil, true
 	}
 	for _, i := range markers {

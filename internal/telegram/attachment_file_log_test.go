@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 )
@@ -49,9 +50,9 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 		telegramOK(w, receipt)
 		return w.Result(), nil
 	})
-	_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []outboundAttachment{
-		{"document", "media/outbound/fixture-one.txt", ""}, {"document", "media/outbound/fixture-two.txt", ""},
-		{"document", "media/outbound/fixture-three.txt", ""},
+	_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []artifact.Directive{
+		{Kind: "document", Path: "media/outbound/fixture-one.txt"}, {Kind: "document", Path: "media/outbound/fixture-two.txt"},
+		{Kind: "document", Path: "media/outbound/fixture-three.txt"},
 	}, zap.NewNop())
 	require.ErrorIs(t, err, errTelegramUnconfirmed)
 	assert.Equal(t, 3, sends)
@@ -118,7 +119,7 @@ func TestRichPhotoFileLogExplainsReceiptMismatch(t *testing.T) {
 				telegramOK(w, models.Message{ID: 81, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: tc.thread, Text: "text-only receipt"})
 				return w.Result(), nil
 			})
-			_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []outboundAttachment{{"photo", "media/outbound/fixture.png", ""}}, zap.NewNop())
+			_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []artifact.Directive{{Kind: "photo", Path: "media/outbound/fixture.png"}}, zap.NewNop())
 			require.Error(t, err)
 			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 			require.NoError(t, err)
@@ -183,7 +184,7 @@ func TestAttachmentFileLogCountsOutboxRejectionAsNotAttempted(t *testing.T) {
 			telegramOK(w, models.Message{ID: 99, Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID})
 			return w.Result(), nil
 		})
-		_, err = media.sendFinalAttachments(ctx, b, key, "fixture", []outboundAttachment{{"document", "media/outbound/fixture.txt", ""}}, zap.NewNop())
+		_, err = media.sendFinalAttachments(ctx, b, key, "fixture", []artifact.Directive{{Kind: "document", Path: "media/outbound/fixture.txt"}}, zap.NewNop())
 		require.ErrorIs(t, err, errTelegramOutboxFull)
 		assert.Equal(t, []string{"sendRichMessage"}, methods)
 	})
@@ -215,7 +216,7 @@ func TestDeliverTurnDoesNotAcknowledgeTextOnlyAttachmentReceipt(t *testing.T) {
 		telegramOK(w, models.Message{ID: 90 + len(methods), Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID})
 		return w.Result(), nil
 	})
-	reply := finalReply{text: "fixture", media: media, attachments: []outboundAttachment{{"document", "media/outbound/fixture.txt", ""}}}
+	reply := finalReply{text: "fixture", media: media, attachments: []artifact.Directive{{Kind: "document", Path: "media/outbound/fixture.txt"}}}
 	require.True(t, deliverTurn(ctx, b, key, "answer", reply, nil, "fixture", daily.Logger()))
 	assert.Equal(t, []string{"sendRichMessage", "sendDocument"}, methods)
 	assert.Empty(t, telegramFileEvents(t, dir, "Telegram reply acknowledged"))

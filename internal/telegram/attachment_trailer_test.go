@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"flashclaw/internal/artifact"
 )
 
 func testAttachmentMarker(kind, path, caption string) string {
@@ -13,22 +15,22 @@ func testAttachmentMarker(kind, path, caption string) string {
 		Path    string `json:"path"`
 		Caption string `json:"caption,omitempty"`
 	}{kind, path, caption})
-	return attachmentMarker + " " + string(args) + " -->"
+	return artifact.Marker + " " + string(args) + " -->"
 }
 
 func TestAttachmentTrailer(t *testing.T) {
 	const body = "**The report is ready.**"
-	doc := outboundAttachment{"document", "media/outbound/周 报.pdf", "Weekly <report>"}
-	photo := outboundAttachment{"photo", "media/outbound/plot.png", ""}
-	marker := testAttachmentMarker(doc.kind, doc.path, doc.caption)
-	other := testAttachmentMarker(photo.kind, photo.path, "")
+	doc := artifact.Directive{Kind: "document", Path: "media/outbound/周 报.pdf", Caption: "Weekly <report>"}
+	photo := artifact.Directive{Kind: "photo", Path: "media/outbound/plot.png"}
+	marker := testAttachmentMarker(doc.Kind, doc.Path, doc.Caption)
+	other := testAttachmentMarker(photo.Kind, photo.Path, "")
 	for _, tc := range []struct {
 		name, reply, want string
-		files             []outboundAttachment
+		files             []artifact.Directive
 		invalid           bool
 	}{
-		{name: "single document", reply: body + "\n\n" + marker, want: body, files: []outboundAttachment{doc}},
-		{name: "contiguous trailer with CRLF", reply: body + "\r\n\r\n" + marker + "\r\n" + other + "\r\n", want: body, files: []outboundAttachment{doc, photo}},
+		{name: "single document", reply: body + "\n\n" + marker, want: body, files: []artifact.Directive{doc}},
+		{name: "contiguous trailer with CRLF", reply: body + "\r\n\r\n" + marker + "\r\n" + other + "\r\n", want: body, files: []artifact.Directive{doc, photo}},
 		{name: "ordinary text", reply: body},
 		{name: "ordinary links", reply: "[report](media/outbound/report.pdf)\n\n![photo](tg://photo?id=example)"},
 		{name: "bare path", reply: "media/outbound/report.pdf"},
@@ -46,17 +48,17 @@ func TestAttachmentTrailer(t *testing.T) {
 		{name: "HTML preformatted example", reply: body + "\n\n<PRE><code>\n\n" + marker + "\n</code></PRE>"},
 		{name: "HTML quote", reply: body + "\n\n<blockquote expandable>\n\n" + marker},
 		{name: "HTML multiline comment", reply: body + "\n\n<!-- example\n\n" + marker + "\n-->"},
-		{name: "trailer after fence", reply: "```md\n\n" + marker + "\n```\n\n" + other, want: "```md\n\n" + marker + "\n```", files: []outboundAttachment{photo}},
+		{name: "trailer after fence", reply: "```md\n\n" + marker + "\n```\n\n" + other, want: "```md\n\n" + marker + "\n```", files: []artifact.Directive{photo}},
 		{name: "no body", reply: marker, invalid: true},
 		{name: "middle line", reply: body + "\n\n" + marker + "\n\nMore.", want: body + "\n\n\nMore.", invalid: true},
 		{name: "missing blank line", reply: body + "\n" + marker, want: body, invalid: true},
 		{name: "noncontiguous trailer", reply: body + "\n\n" + marker + "\n\n" + other, want: body, invalid: true},
-		{name: "duplicate path", reply: body + "\n\n" + marker + "\n" + testAttachmentMarker("photo", doc.path, ""), want: body, invalid: true},
+		{name: "duplicate path", reply: body + "\n\n" + marker + "\n" + testAttachmentMarker("photo", doc.Path, ""), want: body, invalid: true},
 		{name: "more than the old count limit", reply: body + "\n\n" + marker + "\n" + other + "\n" +
-			testAttachmentMarker("document", "media/outbound/a", "") + "\n" + testAttachmentMarker("document", "media/outbound/b", ""), want: body, files: []outboundAttachment{doc, photo, {"document", "media/outbound/a", ""}, {"document", "media/outbound/b", ""}}},
+			testAttachmentMarker("document", "media/outbound/a", "") + "\n" + testAttachmentMarker("document", "media/outbound/b", ""), want: body, files: []artifact.Directive{doc, photo, {Kind: "document", Path: "media/outbound/a"}, {Kind: "document", Path: "media/outbound/b"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text, files, invalid := attachmentTrailer(tc.reply)
+			text, files, invalid := artifact.Trailer(tc.reply)
 			want := tc.want
 			if want == "" && !tc.invalid {
 				want = tc.reply
@@ -79,8 +81,8 @@ func TestAttachmentTrailer(t *testing.T) {
 		{"bad JSON", `{"kind":"photo"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reply := body + "\n\n" + other + "\n" + attachmentMarker + " " + tc.payload + " -->"
-			if text, files, invalid := attachmentTrailer(reply); text != body || len(files) != 0 || !invalid {
+			reply := body + "\n\n" + other + "\n" + artifact.Marker + " " + tc.payload + " -->"
+			if text, files, invalid := artifact.Trailer(reply); text != body || len(files) != 0 || !invalid {
 				t.Fatalf("malformed trailer accepted: %q, %+v, %t", text, files, invalid)
 			}
 		})

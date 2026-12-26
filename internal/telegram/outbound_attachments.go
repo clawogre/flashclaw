@@ -16,6 +16,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
@@ -41,14 +42,14 @@ func (e *richPhotoReceiptError) Unwrap() error { return e.cause }
 const maxTelegramPhotoBytes = 10_000_000
 
 type preparedAttachment struct {
-	outboundAttachment
+	artifact.Directive
 	info      os.FileInfo
 	snapshot  string
 	extension string
 }
 
 // This runs only after the final reply has been saved and progress has stopped.
-func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, attachments []outboundAttachment, logger *zap.Logger) (string, error) {
+func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, attachments []artifact.Directive, logger *zap.Logger) (string, error) {
 	fields := []zap.Field{zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.Int("file_count", len(attachments))}
 	var batch string
 	logBatch := func(stage, outcome string, details ...zap.Field) {
@@ -87,7 +88,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	var msg *models.Message
 	// For a small photo set preserve the existing inline presentation. Larger
 	// sets use individual requests, so no batch count or size rejects delivery.
-	if len(files) <= 3 && !slices.ContainsFunc(files, func(file preparedAttachment) bool { return file.kind != "photo" }) {
+	if len(files) <= 3 && !slices.ContainsFunc(files, func(file preparedAttachment) bool { return file.Kind != "photo" }) {
 		uploadCtx := context.WithValue(ctx, richPhotoUploadKey{}, true)
 		batch = generatedid.New(generatedid.AttachmentBatch)
 		logBatch("rich_photo_upload", "submitted")
@@ -182,12 +183,12 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	return "", nil
 }
 
-func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string, attachments []outboundAttachment) ([]preparedAttachment, error) {
+func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string, attachments []artifact.Directive) ([]preparedAttachment, error) {
 	files := make([]preparedAttachment, 0, len(attachments))
 	for i, attachment := range attachments {
 		base := m.workspace
 		// Preserve the old logical name for deployments with a separate data directory.
-		if tools.IsManagedOutboundPath(attachment.path) {
+		if tools.IsManagedOutboundPath(attachment.Path) {
 			base = m.mediaRoot()
 		}
 		file, err := readOutboundAttachment(ctx, base, filepath.Join(dir, fmt.Sprint(i)), attachment)
@@ -202,12 +203,12 @@ func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string
 	return files, nil
 }
 
-func readOutboundAttachment(ctx context.Context, base, snapshot string, attachment outboundAttachment) (preparedAttachment, error) {
+func readOutboundAttachment(ctx context.Context, base, snapshot string, attachment artifact.Directive) (preparedAttachment, error) {
 	limit := int64(tools.MaxTelegramUploadBytes)
-	if attachment.kind == "photo" {
+	if attachment.Kind == "photo" {
 		limit = maxTelegramPhotoBytes
 	}
-	f, info, err := tools.OpenOutboundOriginal(base, attachment.path, limit)
+	f, info, err := tools.OpenOutboundOriginal(base, attachment.Path, limit)
 	if err != nil {
 		return preparedAttachment{}, fmt.Errorf("open outbound attachment: %w", err)
 	}
@@ -224,8 +225,8 @@ func readOutboundAttachment(ctx context.Context, base, snapshot string, attachme
 	if err != nil || statErr != nil || n != info.Size() || after.Size() != n || !after.ModTime().Equal(info.ModTime()) {
 		return preparedAttachment{}, errors.New("could not read a complete outbound attachment")
 	}
-	file := preparedAttachment{outboundAttachment: attachment, info: info, snapshot: snapshot}
-	if attachment.kind == "photo" {
+	file := preparedAttachment{Directive: attachment, info: info, snapshot: snapshot}
+	if attachment.Kind == "photo" {
 		if _, err := copyFile.Seek(0, io.SeekStart); err != nil {
 			return preparedAttachment{}, err
 		}
@@ -278,7 +279,7 @@ func richPhotoReply(reply string, files []preparedAttachment, snapshots []*os.Fi
 			Media: &models.InputMediaPhoto{
 				Media:           "attach://" + id + file.extension,
 				MediaAttachment: io.NewSectionReader(snapshots[i], 0, file.info.Size()),
-				Caption:         file.caption,
+				Caption:         file.Caption,
 			},
 		})
 	}
@@ -288,10 +289,10 @@ func richPhotoReply(reply string, files []preparedAttachment, snapshots []*os.Fi
 
 func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key, file preparedAttachment) (mediaConfirmed, attempted bool, err error) {
 	kind := outboxSendDocument
-	if file.kind == "photo" {
+	if file.Kind == "photo" {
 		kind = outboxSendPhoto
 	}
-	fields := []zap.Field{zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("kind", file.kind), zap.Int64("bytes", file.info.Size())}
+	fields := []zap.Field{zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("kind", file.Kind), zap.Int64("bytes", file.info.Size())}
 	servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", "submitted"))...)
 	request, observation := observeTelegramRequest(ctx, func(attempt int) {
 		servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", "attempted"), zap.Int("attempt", attempt))...)
@@ -303,10 +304,10 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 		}
 		defer snapshot.Close()
 		input := &models.InputFileUpload{Filename: file.info.Name(), Data: snapshot}
-		if file.kind == "photo" {
-			return b.SendPhoto(request, &bot.SendPhotoParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Photo: input, Caption: file.caption})
+		if file.Kind == "photo" {
+			return b.SendPhoto(request, &bot.SendPhotoParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Photo: input, Caption: file.Caption})
 		}
-		return b.SendDocument(request, &bot.SendDocumentParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Document: input, Caption: file.caption})
+		return b.SendDocument(request, &bot.SendDocumentParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Document: input, Caption: file.Caption})
 	})
 	noteBotMessage(ctx, msg, err)
 	err = confirmSend(k, msg, err)
@@ -320,7 +321,7 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	if attempts == 0 {
 		outcome, reason = "not_attempted", messageOutcome
 	} else if err == nil {
-		if file.kind == "photo" {
+		if file.Kind == "photo" {
 			mediaConfirmed = slices.ContainsFunc(msg.Photo, func(p models.PhotoSize) bool { return p.FileID != "" })
 		} else {
 			mediaConfirmed = msg.Document != nil && msg.Document.FileID != ""

@@ -157,12 +157,12 @@ func checkArtifactBatch(root *os.Root, batch string, sources []string) error {
 }
 
 func stripArtifactDirectives(reply string) string {
-	body, _, _ := artifact.Trailer(reply, 0)
+	body, _, _ := artifact.Trailer(reply)
 	return body
 }
 
 func (turn *artifactTurn) filter(reply string) string {
-	body, directives, invalid := artifact.Trailer(reply, 0)
+	body, directives, invalid := artifact.Trailer(reply)
 	turn.files = nil
 	switch {
 	case len(directives) == 0 && !invalid:

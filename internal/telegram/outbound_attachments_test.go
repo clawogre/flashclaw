@@ -27,6 +27,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
@@ -113,7 +114,7 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 	const richOK = `{"ok":true,"result":{"message_id":50,"rich_message":{"blocks":[{"type":"photo","photo":[{"file_id":"one"}]},{"type":"photo","photo":[{"file_id":"two"}]}]}}}`
 	testJPEG, testPNG := testAttachmentPhotos(t)
 	media := attachmentTestWorkspace(t, map[string]string{"one.jpg": testJPEG, "two.png": testPNG})
-	files := []outboundAttachment{{"photo", "media/outbound/one.jpg", caption}, {"photo", "media/outbound/two.png", ""}}
+	files := []artifact.Directive{{Kind: "photo", Path: "media/outbound/one.jpg", Caption: caption}, {Kind: "photo", Path: "media/outbound/two.png"}}
 	k := conversation.Key{ChatID: -1001234, ThreadID: 42}
 	for _, tc := range []struct {
 		name, body string
@@ -168,7 +169,7 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 						wantMarkdown += "\n\n![Photo](tg://photo?id=" + entry.ID + ")"
 						part, ok := strings.CutPrefix(entry.Media.Media, "attach://")
 						if !ok || entry.ID == "" || part != entry.ID+[]string{".jpg", ".png"}[i] ||
-							entry.Media.Type != "photo" || entry.Media.Caption != files[i].caption || entry.Media.ParseMode != "" {
+							entry.Media.Type != "photo" || entry.Media.Caption != files[i].Caption || entry.Media.ParseMode != "" {
 							t.Errorf("wrong rich photo %d: %+v", i, entry)
 						}
 						if got := testMultipartFile(t, r, part); got != (attachmentTestFile{part, []string{testJPEG, testPNG}[i]}) {
@@ -233,7 +234,7 @@ func TestRichPhotoAttachmentNotAttempted(t *testing.T) {
 		return nil, io.ErrUnexpectedEOF
 	})
 	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
-	notice, err := media.sendFinalAttachments(ctx, b, key, "test answer", []outboundAttachment{{"photo", "media/outbound/one.jpg", ""}}, logger)
+	notice, err := media.sendFinalAttachments(ctx, b, key, "test answer", []artifact.Directive{{Kind: "photo", Path: "media/outbound/one.jpg"}}, logger)
 	require.ErrorIs(t, err, errTelegramReplyAccessChanged)
 	assert.Equal(t, attachmentNotStartedNotice, notice)
 	assert.Equal(t, 1, logs.FilterMessage("Telegram attachment batch").FilterField(zap.String("outcome", "not_attempted")).Len())
@@ -244,10 +245,10 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 	const caption = "Weekly <report> *plain*"
 	testJPEG, _ := testAttachmentPhotos(t)
 	k := conversation.Key{ChatID: -1001234}
-	files := []outboundAttachment{
-		{"document", "media/outbound/周 报.pdf", caption},
-		{"photo", "media/outbound/photo.jpg", ""},
-		{"document", "media/outbound/last.txt", ""},
+	files := []artifact.Directive{
+		{Kind: "document", Path: "media/outbound/周 报.pdf", Caption: caption},
+		{Kind: "photo", Path: "media/outbound/photo.jpg"},
+		{Kind: "document", Path: "media/outbound/last.txt"},
 	}
 	for _, tc := range []struct {
 		name, issue, notice string
@@ -274,7 +275,7 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 					}
 					switch tc.issue {
 					case "replace":
-						path := filepath.Join(media.workspace, filepath.FromSlash(files[0].path))
+						path := filepath.Join(media.workspace, filepath.FromSlash(files[0].Path))
 						if assert.NoError(t, os.Rename(path, path+".original")) {
 							assert.NoError(t, os.WriteFile(path, []byte("replacement"), 0o600))
 						}
@@ -299,7 +300,7 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 					if uploads >= len(want) {
 						t.Fatal("resent an attachment")
 					}
-					if got := testMultipartFile(t, r, files[uploads].kind); got != want[uploads] || r.FormValue("caption") != files[uploads].caption {
+					if got := testMultipartFile(t, r, files[uploads].Kind); got != want[uploads] || r.FormValue("caption") != files[uploads].Caption {
 						t.Errorf("file %d = %+v, caption = %q", uploads, got, r.FormValue("caption"))
 					}
 					uploads++
@@ -354,7 +355,7 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 		{"missing photo extension", "photo", "media/outbound/no-ext"},
 	}
 	k := conversation.Key{ChatID: 100, ThreadID: 42}
-	reject := func(t *testing.T, files []outboundAttachment) {
+	reject := func(t *testing.T, files []artifact.Directive) {
 		t.Helper()
 		const prose = "Here is the answer."
 		var methods []string
@@ -383,24 +384,24 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 	}
 	for _, tc := range fixtures {
 		t.Run(tc.name, func(t *testing.T) {
-			reject(t, []outboundAttachment{{"document", "media/outbound/ok.txt", ""}, {tc.kind, tc.path, ""}})
+			reject(t, []artifact.Directive{{Kind: "document", Path: "media/outbound/ok.txt"}, {Kind: tc.kind, Path: tc.path}})
 		})
 	}
 	t.Run("same file by relative and absolute paths", func(t *testing.T) {
-		reject(t, []outboundAttachment{
-			{"document", "media/outbound/ok.txt", ""},
-			{"document", filepath.ToSlash(filepath.Join(out, "ok.txt")), ""},
+		reject(t, []artifact.Directive{
+			{Kind: "document", Path: "media/outbound/ok.txt"},
+			{Kind: "document", Path: filepath.ToSlash(filepath.Join(out, "ok.txt"))},
 		})
 	})
 	t.Run("same file by hard link", func(t *testing.T) {
 		if err := os.Link(filepath.Join(out, "ok.txt"), filepath.Join(out, "other.txt")); err != nil {
 			t.Skip(err)
 		}
-		reject(t, []outboundAttachment{{"document", "media/outbound/ok.txt", ""}, {"document", "media/outbound/other.txt", ""}})
+		reject(t, []artifact.Directive{{Kind: "document", Path: "media/outbound/ok.txt"}, {Kind: "document", Path: "media/outbound/other.txt"}})
 	})
 	t.Run("above old count and byte limits", func(t *testing.T) {
-		files := []outboundAttachment{{"document", "media/outbound/full-1", ""}, {"document", "media/outbound/full-2", ""},
-			{"document", "media/outbound/extra", ""}, {"document", "media/outbound/fourth", ""}}
+		files := []artifact.Directive{{Kind: "document", Path: "media/outbound/full-1"}, {Kind: "document", Path: "media/outbound/full-2"},
+			{Kind: "document", Path: "media/outbound/extra"}, {Kind: "document", Path: "media/outbound/fourth"}}
 		k := conversation.Key{ChatID: 100, ThreadID: 42}
 		var uploaded []int64
 		b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
@@ -441,7 +442,7 @@ func TestFinalAttachmentTimeoutStillReportsUncertainty(t *testing.T) {
 			return w.Result(), nil
 		})
 		ok := deliverTurn(t.Context(), b, k, "answer", finalReply{
-			text: "Here is the photo.", media: media, attachments: []outboundAttachment{{"photo", "media/outbound/photo.jpg", ""}},
+			text: "Here is the photo.", media: media, attachments: []artifact.Directive{{Kind: "photo", Path: "media/outbound/photo.jpg"}},
 		}, nil, "", zap.NewNop())
 		if ok || !slices.Equal(calls, []string{"sendRichMessage", "sendMessage"}) {
 			t.Fatalf("delivery outcome = %t, calls = %v", ok, calls)
@@ -459,7 +460,7 @@ func TestOutboundPathSpellingSelectsDataDirectory(t *testing.T) {
 	m := newMediaTransport(ws, nil)
 	m.dataDir = data
 	for _, name := range []string{"media/outbound/report.txt", "./media/outbound/report.txt", ".//media/./outbound//report.txt"} {
-		files, err := m.readOutboundAttachments(t.Context(), t.TempDir(), []outboundAttachment{{kind: "document", path: name}})
+		files, err := m.readOutboundAttachments(t.Context(), t.TempDir(), []artifact.Directive{{Kind: "document", Path: name}})
 		require.NoError(t, err, name)
 		require.Len(t, files, 1)
 		got, err := os.ReadFile(files[0].snapshot)
