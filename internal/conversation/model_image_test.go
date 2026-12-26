@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"os"
 	"strings"
 	"testing"
 
@@ -23,20 +24,33 @@ func (h *imageTurnHistory) BeginImageTurn(ctx context.Context, key Key, body, _ 
 	return id, err
 }
 
-type sessionImageFixture struct {
-	vision.Storage
-	img vision.Image
+// A single-image catalog lets this in-package session test use the real store
+// without importing the SQLite adapter, which depends on conversation.
+type sessionImageCatalog struct{ record vision.ContentRecord }
+
+func (c *sessionImageCatalog) RegisterContent(_ context.Context, record vision.ContentRecord) error {
+	c.record = record
+	return nil
 }
 
-func (s sessionImageFixture) Get(context.Context, string) (vision.Image, error) { return s.img, nil }
+func (c *sessionImageCatalog) LookupContent(_ context.Context, id string) (vision.ContentRecord, error) {
+	if c.record.ID() != id {
+		return vision.ContentRecord{}, vision.ErrImageNotFound
+	}
+	return c.record, nil
+}
 
 func TestSessionImageReferencesKeepPixelsOutOfText(t *testing.T) {
 	var data bytes.Buffer
 	require.NoError(t, png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&data)
+	root, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
-	id := strings.Repeat("a", 40) + ".png"
-	images := sessionImageFixture{img: img}
+	defer root.Close()
+	images := vision.NewScopedStore(root, nil, new(sessionImageCatalog))
+	id, err := images.Put(t.Context(), &data)
+	require.NoError(t, err)
+	img, err := images.Get(t.Context(), id)
+	require.NoError(t, err)
 	for _, tc := range []struct{ name, caption string }{{"photo only", ""}, {"caption", "Caption for the photo"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := new(imageTurnHistory)
@@ -98,7 +112,7 @@ func TestSessionRejectsInvalidImageIDBeforeRecordingTurn(t *testing.T) {
 		t.Fatal("an invalid image ID reached the model")
 		return "", nil
 	}), history, Key{})
-	_, err := sess.ReplyWithImageID(t.Context(), "caption", "invalid", sessionImageFixture{})
+	_, err := sess.ReplyWithImageID(t.Context(), "caption", "invalid", nil)
 	require.ErrorIs(t, err, vision.ErrInvalidID)
 	require.Zero(t, history.begins)
 }

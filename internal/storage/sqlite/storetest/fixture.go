@@ -14,6 +14,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/vision"
 )
 
 func Open(t testing.TB, dir string, options ...sqlite.ChannelOption) (*sqlite.Store, *sqlite.Channels) {
@@ -61,6 +62,15 @@ func ModelImage(t testing.TB, ctx context.Context, src io.Reader) (context.Conte
 	id, err := images.Put(ctx, src)
 	require.NoError(t, err)
 	return conversation.WithImageReplayOnly(conversation.WithImageStore(ctx, images)), []string{id}
+}
+
+// ReadImage loads the fixture through the same scoped store as a model request.
+func ReadImage(t testing.TB, src io.Reader) vision.Image {
+	t.Helper()
+	ctx, ids := ModelImage(t, t.Context(), src)
+	img, err := conversation.ImageStore(ctx).Get(ctx, ids[0])
+	require.NoError(t, err)
+	return img
 }
 
 // RejectIncognitoResetWrites injects deterministic SQLite failures just for

@@ -10,14 +10,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/vision"
 )
 
 func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&fixture)
-	require.NoError(t, err)
+	img := storetest.ReadImage(t, &fixture)
 	prepared := img.ForModel()
 	parts := map[int][]vision.ModelImage{0: {prepared, prepared}}
 	budget := ImageRequestBudget{UnknownModelTokensPerImage: math.MaxInt}
@@ -39,8 +39,7 @@ func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 func TestDefaultImageTokenFallbackCountsEachPart(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 512, 512))))
-	img, err := vision.Read(&fixture)
-	require.NoError(t, err)
+	img := storetest.ReadImage(t, &fixture)
 	prepared := img.ForModel()
 	parts := map[int][]vision.ModelImage{0: {prepared, prepared}}
 	budget := ImageRequestBudget{}

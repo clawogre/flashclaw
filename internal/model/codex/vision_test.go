@@ -26,15 +26,11 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
-	"flashclaw/internal/vision"
 )
 
 func TestVisionRequestAndTraceIsolation(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
-	img, err := vision.Read(bytes.NewReader(buf.Bytes()))
-	require.NoError(t, err)
-	wantURL := img.DataURL()
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
 			name, caption, echo string
@@ -48,6 +44,10 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				ctx, recorder, sink := tracedContext(t, true)
+				ctx, ids := storetest.ModelImage(t, ctx, bytes.NewReader(buf.Bytes()))
+				img, err := conversation.ImageStore(ctx).Get(ctx, ids[0])
+				require.NoError(t, err)
+				wantURL := img.DataURL()
 				// The trace retains the wire response independently of diagnostics.
 				const derived = "synthetic description of the image"
 				var sent []string
@@ -120,7 +120,6 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				if backend == "codex" && tc.echo == "" && tc.calls == 2 {
 					ctx = conversation.WithReasoningSummarySink(ctx, func(string) {})
 				}
-				ctx, ids := storetest.ModelImage(t, ctx, bytes.NewReader(buf.Bytes()))
 				reply, err := provider.Complete(ctx, []conversation.Message{
 					{Role: "user", Content: "old request"}, {Role: "assistant", Content: "old answer"}, {Role: "user", Content: tc.caption, ImageIDs: ids},
 				})
@@ -492,8 +491,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 func TestExplicitImageInputRefusal(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
-	require.NoError(t, err)
+	img := storetest.ReadImage(t, bytes.NewReader(fixture.Bytes()))
 	accepted := `"code":"unsupported_image_input","type":"invalid_request_error"`
 	explicit := `"code":"unsupported_value","message":"Invalid content type. image_url is only supported by certain models."`
 	for _, backend := range []string{"openai", "codex"} {
@@ -640,8 +638,6 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 512, 512))))
-	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
-	require.NoError(t, err)
 	type providerWithSummary interface {
 		conversation.Model
 		conversation.ImageSummarizer
@@ -663,6 +659,8 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 			images := bound.Images
 			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
 			require.NoError(t, err)
+			img, err := images.Get(t.Context(), id)
+			require.NoError(t, err)
 			calls, toolAt := 0, 0
 			handler := func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -671,7 +669,7 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 					if !assert.NoError(t, err) {
 						return
 					}
-					assert.True(t, bytes.Contains(body, []byte(fmt.Sprintf(`%q`, img.DataURL()))), "request must carry the original normalized image")
+					assert.True(t, bytes.Contains(body, []byte(fmt.Sprintf(`%q`, img.DataURL()))), "request must carry the stored original image")
 				}
 				if calls == toolAt {
 					args := fmt.Sprintf(`{"image_id":%q}`, id)
@@ -758,7 +756,7 @@ func TestCodexVisionPreservesModelIDsOnWire(t *testing.T) {
 	images := bound.Images
 	id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
 	require.NoError(t, err)
-	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
+	img, err := images.Get(ctx, id)
 	require.NoError(t, err)
 	ctx = conversation.WithImageStore(ctx, images)
 	for _, tc := range []struct{ name, operation string }{
