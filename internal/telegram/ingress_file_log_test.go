@@ -29,7 +29,7 @@ func TestTelegramUpdateFileLogDistinguishesDuplicateUpdatesAndCallbacks(t *testi
 	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
 	synctest.Test(t, func(t *testing.T) {
 		f := startQuestionFixture(t, questionTestKey, nil, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
-			return RunScoped(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
+			return runScopedFixture(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
 				backend, channels, zap.NewNop(), workspace, "", opts...)
 		})
 		defer f.stop()
@@ -117,7 +117,7 @@ func TestTelegramFollowUpFileLogKeepsReceivingTurnOnRetransmit(t *testing.T) {
 			return "synthetic reply", err
 		})
 		f := startQuestionFixture(t, questionTestKey, backend, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
-			return RunScoped(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
+			return runScopedFixture(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
 				backend, channels, zap.NewNop(), workspace, "", opts...)
 		})
 		defer f.stop()

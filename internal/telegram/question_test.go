@@ -71,7 +71,7 @@ func startQuestionBotTestForKey(t *testing.T, channels *sqlite.Channels, overrid
 	t.Helper()
 	workspace := t.TempDir()
 	return startQuestionFixture(t, key, override, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
-		return RunScoped(ctx, contextTestToken, []int64{key.ChatID}, questionTestUser, backend, channels, zap.NewNop(), workspace, "", opts...)
+		return runScopedFixture(ctx, contextTestToken, []int64{key.ChatID}, questionTestUser, backend, channels, zap.NewNop(), workspace, "", opts...)
 	})
 }
 

@@ -72,7 +72,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				store := bindTestTopic(t, channels, userID, key).History
 				done := make(chan error, 1)
 				go func() {
-					done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, userID, provider, channels, zap.NewNop(), workspace, "", opts...)
+					done <- runScopedFixture(ctx, contextTestToken, []int64{key.ChatID}, userID, provider, channels, zap.NewNop(), workspace, "", opts...)
 				}()
 				defer func() {
 					cancel()

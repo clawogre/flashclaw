@@ -112,7 +112,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	ctx, cancel := context.WithCancel(tools.WithShellHandoffDelayForTest(ctx, 0))
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, 710, provider, channels, logger, workspace, "", opts...)
+		done <- runScopedFixture(ctx, contextTestToken, []int64{key.ChatID}, 710, provider, channels, logger, workspace, "", opts...)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()

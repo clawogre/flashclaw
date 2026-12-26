@@ -139,7 +139,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- RunScoped(tools.WithShellQueryWaitForTest(tools.WithShellHandoffDelayForTest(ctx, 0), 0), contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
+		done <- runScopedFixture(tools.WithShellQueryWaitForTest(tools.WithShellHandoffDelayForTest(ctx, 0), 0), contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
 	}()
 	defer func() {
 		cancel()

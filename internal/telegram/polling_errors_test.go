@@ -78,7 +78,7 @@ func TestPollingFailureLog(t *testing.T) {
 			core, observed := observer.New(zap.WarnLevel)
 			dir := t.TempDir()
 			_, channels := storetest.Open(t, dir)
-			require.NoError(t, RunScoped(ctx, token, []int64{123}, 123, nil, channels, zap.New(core), dir, "",
+			require.NoError(t, runScopedFixture(ctx, token, []int64{123}, 123, nil, channels, zap.New(core), dir, "",
 				bot.WithServerURL(server), bot.WithHTTPClient(2*time.Second, client)))
 			require.Equal(t, 2, polls, "poll requests = %d, want one failure and a retry before cancellation", polls)
 			logs := observed.All()

@@ -205,7 +205,7 @@ func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
 		core, logs := observer.New(zap.WarnLevel)
 		dir := t.TempDir()
 		_, channels := storetest.Open(t, dir)
-		if err := RunScoped(ctx, contextTestToken, []int64{chatID}, userID, nil, channels, zap.New(core), dir, "", opts...); err != nil {
+		if err := runScopedFixture(ctx, contextTestToken, []int64{chatID}, userID, nil, channels, zap.New(core), dir, "", opts...); err != nil {
 			t.Fatal(err)
 		}
 		warnings := logs.FilterMessage("Telegram command menu setup failed").All()

@@ -65,7 +65,7 @@ func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			done <- RunScoped(ctx, contextTestToken, []int64{owner, group, otherGroup}, owner, model, channels, zap.NewNop(), workspace, "", opts...)
+			done <- runScopedFixture(ctx, contextTestToken, []int64{owner, group, otherGroup}, owner, model, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			cancel()
@@ -209,7 +209,7 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			done <- RunScoped(ctx, contextTestToken, allowed, owner, model, channels, zap.NewNop(), workspace, "", opts...)
+			done <- runScopedFixture(ctx, contextTestToken, allowed, owner, model, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			cancel()

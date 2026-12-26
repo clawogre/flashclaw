@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -62,10 +61,10 @@ func (p *tickerDispatchProbe) discover(ctx context.Context, at time.Time, cursor
 
 func startTickerDispatchFixture(t *testing.T, cutoff time.Time, source timers.Source) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	var workers sync.WaitGroup
-	workers.Go(func() { timers.Run(ctx, cutoff, zap.NewNop(), source) })
-	t.Cleanup(func() { cancel(); workers.Wait() })
+	ctx, stop := timers.WithScheduler(t.Context(), cutoff, zap.NewNop())
+	t.Cleanup(stop)
+	unregister, _ := timers.Register(ctx, source)
+	t.Cleanup(unregister)
 }
 
 func TestIdleTickerDispatchSharesOneRead(t *testing.T) {

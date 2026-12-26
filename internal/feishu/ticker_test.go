@@ -300,15 +300,9 @@ func TestTickerSchedulerStopsAfterCancellation(t *testing.T) {
 
 func startTickerScheduler(t *testing.T, cutoff time.Time, sources ...timers.Source) func() {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		timers.Run(ctx, cutoff, zap.NewNop(), sources...)
-	}()
-	stop := func() {
-		cancel()
-		<-done
+	ctx, stop := timers.WithScheduler(t.Context(), cutoff, zap.NewNop())
+	for _, source := range sources {
+		_, _ = timers.Register(ctx, source)
 	}
 	t.Cleanup(stop)
 	return stop
@@ -333,4 +327,13 @@ func readTickerFixtureEvents(t *testing.T, store *sqlite.Store, mapping feishuMa
 			ScheduledAt: time.Unix(0, e.ScheduledAt).UTC(), Last: e.Last, Announced: e.AnnounceAttempted})
 	}
 	return result
+}
+
+// Inbox-only tests do not need a scheduler; timer tests explicitly supply one.
+func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
+	q, closeInbox := b.startInboxWithIntake(ctx, ctx, nil)
+	if unregister, ok := timers.Register(ctx, b.scopedTickerSource(q.tryAdmitTimer, q.tryAdmitShellCompletion)); ok {
+		return q, func() { unregister(); closeInbox() }
+	}
+	return q, closeInbox
 }

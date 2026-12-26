@@ -952,6 +952,9 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	if storage == nil {
 		return errors.New("missing Feishu conversation storage")
 	}
+	if !timers.HasScheduler(ctx) {
+		return errors.New("missing shared Feishu scheduler")
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -1020,6 +1023,8 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		}
 		closeInbox()
 	}()
+	unregister, _ := timers.Register(ctx, b.scopedTickerSource(q.tryAdmitTimer, q.tryAdmitShellCompletion))
+	defer unregister()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
@@ -1037,10 +1042,6 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		return errors.New("the Feishu long connection stopped")
 	}
 	return nil
-}
-
-func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
-	return b.startInboxWithIntake(ctx, ctx, nil)
 }
 
 func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func()) (*inbox, func()) {
@@ -1063,14 +1064,7 @@ func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func(
 	if b.shellPost != nil {
 		q.handleShell = b.shellCompletionTurn
 	}
-	source := b.scopedTickerSource(q.tryAdmitTimer, q.tryAdmitShellCompletion)
-	unregister, registered := timers.Register(intake, source)
-	if !registered {
-		standalone, stop := timers.WithScheduler(intake, time.Now(), b.logger)
-		unregister, _ = timers.Register(standalone, source)
-		return q, func() { unregister(); stop(); q.close() }
-	}
-	return q, func() { unregister(); q.close() }
+	return q, q.close
 }
 
 func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {

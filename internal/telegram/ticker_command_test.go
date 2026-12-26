@@ -304,7 +304,7 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, user, provider, channels, zap.NewNop(), dir, "", opts...)
+		done <- runScopedFixture(ctx, contextTestToken, []int64{key.ChatID}, user, provider, channels, zap.NewNop(), dir, "", opts...)
 	}()
 	t.Cleanup(func() {
 		cancel()
