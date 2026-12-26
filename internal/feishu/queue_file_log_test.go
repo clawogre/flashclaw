@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tracing"
@@ -171,7 +172,7 @@ func TestFeishuQueueFileLogAssociatesFollowUpsWithTheirTurns(t *testing.T) {
 		case <-laneCtx.Done():
 			return
 		}
-		texts, err := conversation.TakeFollowUps(modelCtx)
+		texts, err := conversationtest.TakeFollowUpTexts(modelCtx)
 		assert.NoError(t, err)
 		assert.Equal(t, []string{queueFixtureBody}, texts)
 	})

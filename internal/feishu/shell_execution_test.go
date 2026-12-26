@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -121,7 +122,7 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 	var started conversation.ShellJob
 	b := bot{cfg: fixtureConfig, storage: channels, logger: logger, scopedJobs: jobs, scopedShells: executor,
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-			batch, err := conversation.TakeFollowUps(ctx)
+			batch, err := conversationtest.TakeFollowUpTexts(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{followUp.text}, batch)
 			set := tools.ForTurn(ctx, nil)
@@ -443,7 +444,7 @@ func TestFeishuQueryShellWakesForLaneInput(t *testing.T) {
 				return
 			}
 			output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
-			batch, err := conversation.TakeFollowUps(modelCtx)
+			batch, err := conversationtest.TakeFollowUpTexts(modelCtx)
 			assert.NoError(t, err)
 			followUps <- batch
 			results <- output
@@ -586,7 +587,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 					return
 				}
 				if tc.quote {
-					batch, err := conversation.TakeFollowUps(modelCtx)
+					batch, err := conversationtest.TakeFollowUpTexts(modelCtx)
 					assert.NoError(t, err)
 					assert.Empty(t, batch)
 					select {
@@ -609,7 +610,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				}
 				if tc.quote {
 					for deadline := time.Now().Add(time.Second); ; {
-						batch, err := conversation.TakeFollowUps(modelCtx)
+						batch, err := conversationtest.TakeFollowUpTexts(modelCtx)
 						assert.NoError(t, err)
 						if len(batch) != 0 {
 							assert.Equal(t, []string{"quote", "correction"}, batch)
@@ -621,7 +622,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 						}
 						time.Sleep(5 * time.Millisecond)
 					}
-					batch, err := conversation.TakeFollowUps(modelCtx)
+					batch, err := conversationtest.TakeFollowUpTexts(modelCtx)
 					assert.NoError(t, err)
 					assert.Empty(t, batch)
 				}

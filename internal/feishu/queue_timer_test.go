@@ -11,6 +11,7 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/tools"
 )
 
@@ -48,7 +49,7 @@ func TestInboxTimerFIFO(t *testing.T) {
 				ctx = ctx.(queuedTurnContext).withTurnInput(ctx, wake.mapping.Scope, turnInputOptions{})
 				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
 				assert.JSONEq(t, `{"reason":"follow_up"}`, got.Output)
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.NoError(t, err)
 				assert.Equal(t, []string{next.text}, batch)
 			}
@@ -312,7 +313,7 @@ func TestWaitingInputBypassesScheduledWork(t *testing.T) {
 			ctx = turn.withTurnInput(ctx, turn.scope, turnInputOptions{})
 			result := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":30}`)
 			assert.JSONEq(t, `{"reason":"follow_up"}`, result.Output)
-			batch, err := conversation.TakeFollowUps(ctx)
+			batch, err := conversationtest.TakeFollowUpTexts(ctx)
 			assert.NoError(t, err)
 			assert.Equal(t, []string{"one", "two"}, batch)
 		})

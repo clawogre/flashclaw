@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 )
@@ -217,7 +218,7 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 					require.True(t, queue.enqueue(incoming{messageID: 18, text: "Hold the delivery."}))
 				}
 				if tc.followUp != "" {
-					batch, err := conversation.TakeFollowUps(ctx)
+					batch, err := conversationtest.TakeFollowUpTexts(ctx)
 					require.NoError(t, err)
 					require.Equal(t, []string{tc.followUp}, batch)
 				}
@@ -322,7 +323,7 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 				}
 				if tc.followUp != "" {
 					require.True(t, queue.enqueue(incoming{messageID: 19, text: tc.followUp, artifactBody: tc.followUp, directText: true}))
-					batch, err := conversation.TakeFollowUps(ctx)
+					batch, err := conversationtest.TakeFollowUpTexts(ctx)
 					require.NoError(t, err)
 					require.Equal(t, []string{tc.followUp}, batch)
 				}

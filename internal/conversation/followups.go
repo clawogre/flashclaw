@@ -13,48 +13,31 @@ type followUpKey struct{}
 // HasFollowUpSource distinguishes a queued dialogue round from standalone
 // inference (including compaction), which has no inbox to regroup on a 429.
 func HasFollowUpSource(ctx context.Context) bool {
-	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	return source.take != nil || source.inputs != nil
+	return userInputFollowUpSource(ctx) != nil
 }
 
-// WithFollowUpSource supplies pending user messages at model request boundaries.
-// The source must not block waiting for new input. Calls are serial within a reply.
-func WithFollowUpSource(ctx context.Context, take func() ([]string, error)) context.Context {
-	if take == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, followUpKey{}, followUpSource{take: take})
-}
-
-type followUpSource struct {
-	take   func() ([]string, error)
-	inputs func() ([]UserInput, error)
-}
-
-// WithUserInputFollowUpSource accepts separately framed reply references.
+// WithUserInputFollowUpSource supplies pending user messages at model request
+// boundaries, including separately framed replies and images. The source
+// must not block waiting for new input. Calls are serial within a reply.
 func WithUserInputFollowUpSource(ctx context.Context, take func() ([]UserInput, error)) context.Context {
 	if take == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, followUpKey{}, followUpSource{inputs: take})
+	return context.WithValue(ctx, followUpKey{}, take)
 }
 
-func (source followUpSource) collect() ([]UserInput, error) {
-	var inputs []UserInput
-	if source.inputs != nil {
-		batch, err := source.inputs()
-		if err != nil {
-			return nil, err
-		}
-		inputs = batch
-	} else if source.take != nil {
-		batch, err := source.take()
-		if err != nil {
-			return nil, err
-		}
-		for _, text := range batch {
-			inputs = append(inputs, UserInput{Text: text})
-		}
+func userInputFollowUpSource(ctx context.Context) func() ([]UserInput, error) {
+	take, _ := ctx.Value(followUpKey{}).(func() ([]UserInput, error))
+	return take
+}
+
+func collectFollowUps(take func() ([]UserInput, error)) ([]UserInput, error) {
+	if take == nil {
+		return nil, nil
+	}
+	inputs, err := take()
+	if err != nil {
+		return nil, err
 	}
 	var accepted []UserInput
 	for _, input := range inputs {
@@ -66,29 +49,12 @@ func (source followUpSource) collect() ([]UserInput, error) {
 	return accepted, nil
 }
 
-// TakeFollowUps is the text view used by text-only callers.
-func TakeFollowUps(ctx context.Context) ([]string, error) {
-	messages, err := takeFollowUpMessages(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return followUpTexts(messages), nil
-}
-
-func followUpTexts(messages []Message) []string {
-	var texts []string
-	for _, message := range messages {
-		texts = append(texts, message.Content)
-	}
-	return texts
-}
-
-func takeFollowUpMessages(ctx context.Context) ([]Message, error) {
+// TakeFollowUpMessages collects normalized follow-ups as model input.
+func TakeFollowUpMessages(ctx context.Context) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	inputs, err := source.collect()
+	inputs, err := collectFollowUps(userInputFollowUpSource(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -119,8 +85,8 @@ func WithSavedFollowUpTurnObserver(ctx context.Context, report func(int64)) cont
 }
 
 func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context.Context {
-	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	if source.take == nil && source.inputs == nil {
+	take := userInputFollowUpSource(ctx)
+	if take == nil {
 		return ctx
 	}
 	return WithUserInputFollowUpSource(ctx, func() ([]UserInput, error) {
@@ -130,7 +96,7 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		inputs, err := source.collect()
+		inputs, err := collectFollowUps(take)
 		if err != nil || len(inputs) == 0 {
 			return nil, err
 		}

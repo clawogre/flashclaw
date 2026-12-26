@@ -46,8 +46,8 @@ func TestPrepareModelRequest(t *testing.T) {
 				}
 				return nil
 			}
-			ctx := WithFollowUpSource(t.Context(), func() ([]string, error) {
-				return []string{follow}, step("follow-up")
+			ctx := WithUserInputFollowUpSource(t.Context(), func() ([]UserInput, error) {
+				return []UserInput{{Text: follow}}, step("follow-up")
 			})
 			var timerLimit, shellLimit int
 			ctx = context.WithValue(ctx, tickerInputKey{}, func(_ context.Context, limit int) (string, error) {
@@ -68,7 +68,7 @@ func TestPrepareModelRequest(t *testing.T) {
 			})
 			wire := base
 			encodes := 0
-			body, err := PrepareModelRequest(ctx, func() int { return tc.room }, func(batch []string) {
+			body, err := prepareTextModelRequest(ctx, func() int { return tc.room }, func(batch []string) {
 				wire += strings.Join(batch, "")
 			}, func() ([]byte, error) {
 				encodes++
@@ -96,9 +96,9 @@ func TestQueuedCompactKeepsDequeuedBatchFixed(t *testing.T) {
 		t.Run(fmt.Sprintf("failure=%t", fail), func(t *testing.T) {
 			var reported []error
 			ctx, mark := WithBatchCompact(t.Context(), func(err error) { reported = append(reported, err) })
-			pending := []string{"report", "page three"}
+			pending := []UserInput{{Text: "report"}, {Text: "page three"}}
 			drains := 0
-			ctx = WithFollowUpSource(ctx, func() ([]string, error) {
+			ctx = WithUserInputFollowUpSource(ctx, func() ([]UserInput, error) {
 				drains++
 				batch := pending
 				pending = nil
@@ -111,7 +111,7 @@ func TestQueuedCompactKeepsDequeuedBatchFixed(t *testing.T) {
 			failure := errors.New("summary unavailable")
 			ctx = context.WithValue(ctx, requestRecoveryKey{}, requestRecovery{compact: func() ([]Message, error) {
 				// This message arrives after the immutable batch was taken but before transport.
-				pending = append(pending, "during compaction")
+				pending = append(pending, UserInput{Text: "during compaction"})
 				if fail {
 					return nil, failure
 				}
@@ -119,7 +119,7 @@ func TestQueuedCompactKeepsDequeuedBatchFixed(t *testing.T) {
 			}})
 			ctx = WithPrefixEditor(ctx, func(messages []Message) error { prefix = messages[0].Content; return nil })
 			var got []string
-			body, err := PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { got = append(got, batch...) }, func() ([]byte, error) { return []byte(prefix), nil }, nil)
+			body, err := prepareTextModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { got = append(got, batch...) }, func() ([]byte, error) { return []byte(prefix), nil }, nil)
 			wantPrefix := "summary"
 			var wantErr error
 			if fail {
@@ -129,7 +129,7 @@ func TestQueuedCompactKeepsDequeuedBatchFixed(t *testing.T) {
 			if err != nil || string(body) != wantPrefix || !slices.Equal(got, []string{"report", "page three"}) || drains != 1 || len(reported) != 1 || !errors.Is(reported[0], wantErr) {
 				t.Fatalf("body=%q inputs=%v drains=%d report=%v err=%v", body, got, drains, reported, err)
 			}
-			next, err := TakeFollowUps(ctx)
+			next, err := takeTextFollowUps(ctx)
 			if err != nil || !slices.Equal(next, []string{"during compaction"}) {
 				t.Fatalf("next batch=%v err=%v", next, err)
 			}
@@ -156,7 +156,7 @@ func TestPreparedTimerDispatchAdmission(t *testing.T) {
 			if scenario != "unprepared" {
 				var wire string
 				encode := func() ([]byte, error) { return []byte(wire), nil }
-				body, err := PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) {
+				body, err := prepareTextModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) {
 					wire += strings.Join(batch, "")
 				}, encode, encode)
 				if err != nil || string(body) != "fixture batch" || commits != 0 {

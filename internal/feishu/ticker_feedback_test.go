@@ -22,6 +22,7 @@ import (
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress/progresstest"
@@ -217,7 +218,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					react: func(context.Context, string) { t.Error("timer sent a reaction") },
 					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 						encode := func() ([]byte, error) { return []byte("{}"), nil }
-						_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+						_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 						require.NoError(t, err)
 						// Committing dispatch makes the batch visible to the card worker.
 						record("model")

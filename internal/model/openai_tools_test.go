@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/tools"
 )
 
@@ -381,14 +382,14 @@ func TestOpenAIFollowUpsPreserveToolsAndFinal(t *testing.T) {
 		return args
 	}}
 	p.tools = stub
-	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
+	ctx := conversation.WithUserInputFollowUpSource(t.Context(), func() ([]conversation.UserInput, error) {
 		var batch []string
 		for {
 			select {
 			case text := <-pending:
 				batch = append(batch, text)
 			default:
-				return batch, nil
+				return conversationtest.TextInputs(batch...), nil
 			}
 		}
 	})
@@ -397,7 +398,7 @@ func TestOpenAIFollowUpsPreserveToolsAndFinal(t *testing.T) {
 	assert.Equal(t, "plain answer", got)
 	assert.EqualValues(t, 2, count.Load())
 	assert.Equal(t, []string{first.Function.Arguments, second.Function.Arguments}, stub.calls)
-	left, err := conversation.TakeFollowUps(ctx)
+	left, err := conversationtest.TakeFollowUpTexts(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"during final"}, left)
 }

@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -679,7 +680,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 			require.NoError(t, err)
 			model := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
 				assert.Zero(t, edits)
-				inputs, err := conversation.TakeFollowUps(ctx)
+				inputs, err := conversationtest.TakeFollowUpTexts(ctx)
 				if saveFails {
 					assert.ErrorIs(t, err, conversation.ErrHistory)
 					assert.Empty(t, inputs)
@@ -689,7 +690,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, []string{"2"}, inputs)
 				assert.Equal(t, 1, edits)
-				next, err := conversation.TakeFollowUps(ctx)
+				next, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.NoError(t, err)
 				assert.Empty(t, next, "reply to the closed question must stay in queue order")
 				return "Synthetic reply", nil

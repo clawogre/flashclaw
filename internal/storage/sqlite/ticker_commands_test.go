@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -327,7 +328,7 @@ func prepareTickerBoundaryRequest(ctx context.Context, messages *[]conversation.
 		}
 		return err
 	})
-	return conversation.PrepareModelRequest(ctx, func() int { return limit }, func(batch []string) {
+	return conversationtest.PrepareTextModelRequest(ctx, func() int { return limit }, func(batch []string) {
 		for _, text := range batch {
 			*messages = append(*messages, conversation.Message{Role: "user", Content: text})
 		}

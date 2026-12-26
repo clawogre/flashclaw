@@ -21,6 +21,7 @@ import (
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
 )
@@ -351,7 +352,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 						got := turn.Execute(ctx, "wait_for", tc.args)
 						assert.JSONEq(t, `{"reason":"follow_up"}`, got.Output)
 						assert.Equal(t, before, time.Now())
-						batch, err := conversation.TakeFollowUps(ctx)
+						batch, err := conversationtest.TakeFollowUpTexts(ctx)
 						assert.NoError(t, err)
 						assert.Equal(t, []string{"1"}, batch)
 						close(firstBatch)
@@ -360,7 +361,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 						case <-ctx.Done():
 							return
 						}
-						nextBatch, err := conversation.TakeFollowUps(ctx)
+						nextBatch, err := conversationtest.TakeFollowUpTexts(ctx)
 						assert.NoError(t, err)
 						assert.Equal(t, []string{"2", "3", "4", "5", "6", "7", "8", "9"}, nextBatch)
 					}
@@ -373,7 +374,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 					got := turn.Execute(callCtx, "wait_for", tc.args)
 					assert.Contains(t, got.Output, tc.result)
 					assert.Equal(t, tc.elapsed, time.Since(before))
-					batch, err := conversation.TakeFollowUps(ctx)
+					batch, err := conversationtest.TakeFollowUpTexts(ctx)
 					if tc.name == "parent deadline" {
 						assert.ErrorIs(t, context.Cause(ctx), context.DeadlineExceeded)
 						assert.ErrorIs(t, err, context.DeadlineExceeded)
@@ -488,7 +489,7 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 						},
 					})
 					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
-					batch, err := conversation.TakeFollowUps(ctx)
+					batch, err := conversationtest.TakeFollowUpTexts(ctx)
 					assert.NoError(t, err)
 					assert.Empty(t, batch)
 					waited <- got.Output
@@ -659,7 +660,7 @@ func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
 						assert.JSONEq(t, tc.output, got.Output)
 					}
 					for range 2 {
-						batch, err := conversation.TakeFollowUps(ctx)
+						batch, err := conversationtest.TakeFollowUpTexts(ctx)
 						assert.NoError(t, err)
 						assert.Empty(t, batch)
 					}
@@ -793,7 +794,7 @@ func TestFeishuWaitFileReceipt(t *testing.T) {
 						reportFileFailure: func(in incoming) { t.Errorf("unexpected file failure notice for %s", in.id) },
 					})
 					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
-					batch, err := conversation.TakeFollowUps(ctx)
+					batch, err := conversationtest.TakeFollowUpTexts(ctx)
 					assert.NoError(t, err)
 					if staysQueued {
 						assert.Empty(t, batch)

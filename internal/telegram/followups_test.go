@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 )
 
 func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
@@ -85,7 +86,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			t.Errorf("generation was interrupted: %v", ctx.Err())
 			return "", ctx.Err()
 		}
-		more, err := conversation.TakeFollowUps(ctx)
+		more, err := conversationtest.TakeFollowUpTexts(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -188,7 +189,7 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	queue := newTopicInbox()
 	queue.enqueue(incoming{messageID: 2, text: "supplement"})
 	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-		batch, err := conversation.TakeFollowUps(ctx)
+		batch, err := conversationtest.TakeFollowUpTexts(ctx)
 		if len(batch) != 0 || !errors.Is(err, conversation.ErrHistory) {
 			t.Errorf("checkpoint returned %v, %v", batch, err)
 		}

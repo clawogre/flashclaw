@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -153,7 +154,7 @@ func TestTimerRequestFileLogShowsActualSessionCompaction(t *testing.T) {
 			}
 			return err
 		})
-		body, err := conversation.PrepareModelRequest(ctx, func() int { return budget }, func(batch []string) {
+		body, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return budget }, func(batch []string) {
 			for _, text := range batch {
 				input = append(input, conversation.Message{Role: "user", Content: text})
 			}

@@ -12,18 +12,19 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
 func followUpTestSource(ctx context.Context) (context.Context, chan<- string) {
 	pending := make(chan string, 8)
-	return conversation.WithFollowUpSource(ctx, func() ([]string, error) {
-		var messages []string
+	return conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
+		var messages []conversation.UserInput
 		for {
 			select {
 			case text := <-pending:
-				messages = append(messages, text)
+				messages = append(messages, conversation.UserInput{Text: text})
 			default:
 				return messages, nil
 			}
@@ -107,7 +108,7 @@ func TestCodexFollowUpsPreservePlanAndFinal(t *testing.T) {
 	assert.Equal(t, "current answer", got)
 	assert.Equal(t, 1, executions)
 	assert.EqualValues(t, 2, requests.Load())
-	left, err := conversation.TakeFollowUps(ctx)
+	left, err := conversationtest.TakeFollowUpTexts(ctx)
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"during final"}, left)
 }

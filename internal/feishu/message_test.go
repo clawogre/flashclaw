@@ -12,6 +12,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 )
 
 var fixtureConfig = config.Feishu{
@@ -124,7 +125,7 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 			bound := bindFeishuFixture(t, channels, scope)
 			session := conversation.New(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				assert.Equal(t, []conversation.Message{{Role: "user", Content: want}}, messages)
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				require.NoError(t, err)
 				assert.Equal(t, []string{wantFollowUp}, batch)
 				event, err := conversation.TakeTickerInput(ctx, 1<<20)
@@ -132,8 +133,8 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 				assert.Empty(t, event)
 				return "answer", nil
 			}), bound.History, bound.Key)
-			_, err := session.Reply(conversation.WithFollowUpSource(ctx, func() ([]string, error) {
-				return []string{followUp.text}, nil
+			_, err := session.Reply(conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
+				return []conversation.UserInput{{Text: followUp.text}}, nil
 			}), in.text)
 			require.NoError(t, err)
 

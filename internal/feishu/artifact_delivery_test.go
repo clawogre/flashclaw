@@ -29,6 +29,7 @@ import (
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
@@ -726,7 +727,7 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 				},
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					if tc.followUp != "" {
-						batch, err := conversation.TakeFollowUps(ctx)
+						batch, err := conversationtest.TakeFollowUpTexts(ctx)
 						require.NoError(t, err)
 						require.Equal(t, []string{tc.followUp}, batch)
 					}

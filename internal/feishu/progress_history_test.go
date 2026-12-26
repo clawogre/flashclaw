@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
@@ -329,7 +330,7 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 				conversation.ReportReasoningSummary(ctx, "正在核对 **最新提交** 的 `CI` 结果")
 				close(entered)
 				<-checkpoint
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.Equal(t, []string{"first supplement", "second supplement"}, batch)
 				if err != nil {
 					return "", err
@@ -344,7 +345,7 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 					return "", err
 				}
 				time.Sleep(progressInterval)
-				batch, err = conversation.TakeFollowUps(ctx)
+				batch, err = conversationtest.TakeFollowUpTexts(ctx)
 				assert.Equal(t, []string{"third supplement"}, batch)
 				return "answer", err
 			}),

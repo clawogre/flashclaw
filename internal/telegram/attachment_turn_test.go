@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
 )
@@ -193,7 +194,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 						return m.Role == "user" && strings.Contains(m.Content, part)
 					}), "native request boundary missing: %s", part)
 				}
-				if got, err := conversation.TakeFollowUps(ctx); (len(got) != 0) != tc.followUp || err != nil {
+				if got, err := conversationtest.TakeFollowUpTexts(ctx); (len(got) != 0) != tc.followUp || err != nil {
 					t.Errorf("follow-ups = %q, %v", got, err)
 				}
 				return conversation.FilterFinalReply(ctx, finalText), nil

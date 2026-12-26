@@ -12,6 +12,7 @@ import (
 
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
@@ -72,7 +73,7 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 						q.mu.Lock()
 						q.enqueue(mapping.Scope, laneWork{message: incoming{chat: chat, id: "om_fresh", text: tc.followUp, artifactText: true, privateAuthorized: true}})
 						q.mu.Unlock()
-						batch, err := conversation.TakeFollowUps(ctx)
+						batch, err := conversationtest.TakeFollowUpTexts(ctx)
 						require.NoError(t, err)
 						require.Equal(t, []string{tc.followUp}, batch)
 					}

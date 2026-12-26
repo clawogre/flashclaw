@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -114,7 +115,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 					case <-ctx.Done():
 						return "", ctx.Err()
 					}
-					got, err := conversation.TakeFollowUps(ctx)
+					got, err := conversationtest.TakeFollowUpTexts(ctx)
 					if err != nil {
 						return "", err
 					}
@@ -122,7 +123,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 						t.Errorf("before command collected %v", got)
 					}
 				}
-				got, err := conversation.TakeFollowUps(ctx)
+				got, err := conversationtest.TakeFollowUpTexts(ctx)
 				if err != nil {
 					return "", err
 				}
@@ -134,7 +135,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			},
 			summarize: func(ctx context.Context, transcript string) (string, error) {
 				transcripts <- transcript
-				if got, err := conversation.TakeFollowUps(ctx); err != nil || len(got) != 0 {
+				if got, err := conversationtest.TakeFollowUpTexts(ctx); err != nil || len(got) != 0 {
 					t.Errorf("manual compaction consumed follow-ups: %v, err=%v", got, err)
 				}
 				return summary, nil

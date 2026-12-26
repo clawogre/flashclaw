@@ -16,6 +16,7 @@ import (
 	"flashclaw/internal/artifact"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
@@ -82,7 +83,7 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 						return "", err
 					}
 					defer release()
-					batch, err := conversation.TakeFollowUps(work)
+					batch, err := conversationtest.TakeFollowUpTexts(work)
 					require.NoError(t, err)
 					if tc.request {
 						require.Equal(t, []string{in.text}, batch)
@@ -169,7 +170,7 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					var inputs []string
 					encode := func() ([]byte, error) { return []byte("{}"), nil }
-					_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
+					_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
 					if err != nil {
 						return "", err
 					}
@@ -186,7 +187,7 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 						q.mu.Lock()
 						q.enqueue(mapping.Scope, laneWork{message: incoming{chat: mapping.Scope.ChatID, id: "om_continue", text: tc.followUp, artifactText: true, privateAuthorized: true}})
 						q.mu.Unlock()
-						batch, err := conversation.TakeFollowUps(work)
+						batch, err := conversationtest.TakeFollowUpTexts(work)
 						require.NoError(t, err)
 						require.Equal(t, []string{tc.followUp}, batch)
 					}
