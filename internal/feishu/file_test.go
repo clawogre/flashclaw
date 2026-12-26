@@ -454,7 +454,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			in, _ := classifyMessage(b.cfg, evt)
 			own, err := store.Lookup(ctx, feishuIdentity(scopeFor(b.cfg, in)), b.authorizeIdentity)
 			require.NoError(t, err)
-			parts, err := store.MediaByMessage(ctx, own, "om_first")
+			_, parts, err := bindFeishuFixture(t, b.storage, scopeFor(b.cfg, in)).MediaBundle(ctx, "om_first", "")
 			require.NoError(t, err)
 			require.Len(t, parts, 1)
 			require.NotNil(t, parts[0].FileRef)

@@ -180,9 +180,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	}
 	require.Equal(t, 3, calls)
 	scope := scopeFor(cfg, incoming{chat: "oc_private", privateAuthorized: true})
-	native, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
-	require.NoError(t, err)
-	parts, err := store.MediaByMessage(ctx, native, "om_first")
+	_, parts, err := bindFeishuFixture(t, b.storage, scope).MediaBundle(ctx, "om_first", "")
 	require.NoError(t, err)
 	require.Len(t, parts, 1)
 	require.NotNil(t, parts[0].ImageID)

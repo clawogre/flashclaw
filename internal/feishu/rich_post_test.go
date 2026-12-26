@@ -128,7 +128,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			store, channels, _ := openTestStore(t, dir)
+			_, channels, _ := openTestStore(t, dir)
 			var pixels bytes.Buffer
 			require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
 			var requests, replies, input []string
@@ -202,9 +202,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 				}
 			}
 			scope := scopeFor(b.cfg, in)
-			native, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
-			require.NoError(t, err)
-			parts, err := store.MediaByMessage(ctx, native, in.id)
+			_, parts, err := bindFeishuFixture(t, channels, scope).MediaBundle(ctx, in.id, "")
 			require.NoError(t, err)
 			if tc.fail {
 				assert.Equal(t, []string{"file_fixture_a", "file_fixture_b"}, requests)
@@ -266,7 +264,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 
 func TestQueuedMixedPostRestoresUndispatchedParts(t *testing.T) {
 	ctx := t.Context()
-	store, channels, _ := openTestStore(t, t.TempDir())
+	_, channels, _ := openTestStore(t, t.TempDir())
 	var pixels bytes.Buffer
 	require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
 	release := make(chan struct{})
@@ -354,9 +352,7 @@ func TestQueuedMixedPostRestoresUndispatchedParts(t *testing.T) {
 	rows, err := journal.Load(ctx)
 	require.NoError(t, err)
 	require.Empty(t, rows)
-	native, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
-	require.NoError(t, err)
-	parts, err := store.MediaByMessage(ctx, native, in.id)
+	_, parts, err := bindFeishuFixture(t, channels, scope).MediaBundle(ctx, in.id, "")
 	require.NoError(t, err)
 	require.Len(t, parts, 3)
 	for i, kind := range []string{"document", "image", "document"} {
