@@ -317,7 +317,7 @@ func TestCodexSessionIDAcrossConversations(t *testing.T) {
 	require.NoError(t, first.Reset(t.Context()))
 	assert.NotEqual(t, id, turn(first))
 
-	_, err = m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
+	_, err = m.SummarizeDailyMemory(t.Context(), "synthetic transcript", nil)
 	require.NoError(t, err)
 	assert.Equal(t, request{}, readRequest())
 

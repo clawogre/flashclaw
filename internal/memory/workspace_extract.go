@@ -15,10 +15,8 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
-// ExtractWorkspaceEpoch processes one authorized memory job. A channel that
-// includes native images supplies an image summarizer bound to this scope.
-func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, id int64, day time.Time,
-	summarizeImages func(context.Context, string, []string) (string, error)) (result error) {
+// ExtractWorkspaceEpoch processes one authorized memory job for this scope.
+func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, id int64, day time.Time) (result error) {
 	day = day.In(w.loc)
 	dayKey := day.Format(time.DateOnly)
 	stage := "read_epoch"
@@ -79,7 +77,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 				excluded++
 				continue
 			}
-			turn := workspaceMemoryTurn(row, epoch, summarizeImages != nil)
+			turn := workspaceMemoryTurn(row, epoch)
 			input.Turns = append(input.Turns, turn)
 			images = append(images, turn.ImageIDs...)
 			images = append(images, turn.RetrievedImageIDs...)
@@ -102,7 +100,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	stage = "summarize"
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "started", fields...)
-	entries, err := w.requestWithImages(ctx, "day", input, summarizeImages, images...)
+	entries, err := w.requestDaily(ctx, scope, input, images)
 	if err != nil {
 		return err
 	}
@@ -125,7 +123,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	return advanceWorkspaceMemory(ctx, store, scope, epoch, dayKey, "all_entries_stored")
 }
 
-func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) memoryTurn {
+func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch) memoryTurn {
 	turn := memoryTurn{
 		ID: row.ID, Unfinished: row.State == "unfinished",
 		New: row.ID > epoch.MemorizedThrough,
@@ -146,11 +144,8 @@ func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) m
 			if len(step.Metadata) != 0 && json.Unmarshal(step.Metadata, &metadata) != nil {
 				metadata.ReplyTarget = ""
 			}
-			entry := memoryStep{Kind: step.Kind, Text: step.Body, ReplyTarget: metadata.ReplyTarget}
-			if withImages {
-				entry.ImageIDs = step.ImageIDs
-				turn.ImageIDs = append(turn.ImageIDs, step.ImageIDs...)
-			}
+			entry := memoryStep{Kind: step.Kind, Text: step.Body, ReplyTarget: metadata.ReplyTarget, ImageIDs: step.ImageIDs}
+			turn.ImageIDs = append(turn.ImageIDs, step.ImageIDs...)
 			if withTools {
 				turn.Steps = append(turn.Steps, entry)
 			} else {
@@ -162,11 +157,8 @@ func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) m
 		case "tool_round":
 			entry := memoryStep{Kind: step.Kind, Text: step.Body}
 			for _, call := range step.Calls {
-				item := memoryToolCall{Name: call.Name, Arguments: call.Arguments, Result: call.Result}
-				if withImages {
-					item.ImageIDs = call.ImageIDs
-					turn.RetrievedImageIDs = append(turn.RetrievedImageIDs, call.ImageIDs...)
-				}
+				item := memoryToolCall{Name: call.Name, Arguments: call.Arguments, Result: call.Result, ImageIDs: call.ImageIDs}
+				turn.RetrievedImageIDs = append(turn.RetrievedImageIDs, call.ImageIDs...)
 				entry.Calls = append(entry.Calls, item)
 			}
 			turn.Steps = append(turn.Steps, entry)

@@ -93,14 +93,12 @@ func testCodexSkillCatalogRequestScope(t *testing.T, bound bool) {
 	if _, err := m.Summarize(tools.WithTelegramTurn(t.Context()), "fixture transcript"); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"day", "week", "month"} {
-		_, err := m.SummarizeMemory(tools.WithTelegramTurn(t.Context()), kind, "fixture transcript")
-		require.NoError(t, err)
-	}
+	_, err := m.SummarizeDailyMemory(tools.WithTelegramTurn(t.Context()), "fixture transcript", nil)
+	require.NoError(t, err)
 	if _, err := m.Complete(tools.WithShellCompletion(t.Context()), messages); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 7 || m.prompt != "System prompt" || len(messages) != 1 || messages[0].Content != "fixture" {
+	if requests.Load() != 5 || m.prompt != "System prompt" || len(messages) != 1 || messages[0].Content != "fixture" {
 		t.Fatal("unexpected request count or mutation of the base prompt or messages")
 	}
 }

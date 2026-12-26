@@ -89,7 +89,7 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 	got, err = p.SummarizeWithImages(ctx, "compact", []string{id})
 	require.NoError(t, err)
 	require.Equal(t, "fixture facts", got)
-	got, err = p.SummarizeDailyMemoryWithImages(ctx, "extract", []string{id})
+	got, err = p.SummarizeDailyMemory(ctx, "extract", []string{id})
 	require.NoError(t, err)
 	require.Equal(t, "fixture facts", got)
 	require.Equal(t, 4, round)

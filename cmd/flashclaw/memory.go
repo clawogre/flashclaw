@@ -30,7 +30,20 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 	if extractor == nil {
 		return nil, nil, errors.New("workspace extraction requires a memory model")
 	}
-	worker, err := memory.Open(layout.WorkDir, entries, cache, extractor.SummarizeMemory, logger)
+	summarize := func(ctx context.Context, scope sqlite.Scope, input string, ids []string) (string, error) {
+		if len(ids) == 0 {
+			return extractor.SummarizeDailyMemory(ctx, input, nil)
+		}
+		media, images, err := channels.OpenMedia(scope)
+		if err != nil {
+			return "", err
+		}
+		if media != nil {
+			defer media.Close()
+		}
+		return extractor.SummarizeDailyMemory(conversation.WithImageStore(ctx, images), input, ids)
+	}
+	worker, err := memory.Open(layout.WorkDir, entries, cache, summarize, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory: %w", err)
 	}
@@ -39,19 +52,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 			_ = worker.Close()
 		}
 	}()
-	summarize := func(scope sqlite.ScopedIdentity) memory.ScopedImageSummary {
-		return func(ctx context.Context, input string, ids []string) (string, error) {
-			media, images, err := channels.OpenMedia(scope.Scope)
-			if err != nil {
-				return "", err
-			}
-			if media != nil {
-				defer media.Close()
-			}
-			return extractor.SummarizeDailyMemoryWithImages(conversation.WithImageStore(ctx, images), input, ids)
-		}
-	}
-	if err := worker.ActivateWorkspaceMemory(startup, store, zone, time.Now(), channels.WorkspaceScopes, summarize); err != nil {
+	if err := worker.ActivateWorkspaceMemory(startup, store, zone, time.Now(), channels.WorkspaceScopes); err != nil {
 		return nil, nil, fmt.Errorf("activate workspace memory: %w", err)
 	}
 	workerCtx, stop := context.WithCancel(recorder.Context(ctx))

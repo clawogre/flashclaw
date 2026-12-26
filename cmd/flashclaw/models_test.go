@@ -113,7 +113,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	if _, err := p.Summarize(ctx, "compact"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.SummarizeMemory(ctx, "week", "memory"); err != nil {
+	if _, err := p.SummarizeDailyMemory(ctx, "memory", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Summarize(ctx, "fail"); err == nil {
@@ -204,15 +204,15 @@ summary_model:
 			require.NoError(t, err)
 			_, err = providers.SummarizeWithImages(ctx, "Compact", []string{id})
 			require.NoError(t, err)
-			_, err = providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id})
+			_, err = providers.SummarizeDailyMemory(ctx, "Daily", []string{id})
 			require.NoError(t, err)
-			_, err = providers.SummarizeMemory(ctx, "day", "Extract")
+			_, err = providers.SummarizeDailyMemory(ctx, "Extract", nil)
 			require.NoError(t, err)
 			require.Equal(t, []string{chat, tc.wantCompact, tc.wantMemory, tc.wantMemory}, calls)
 			calls = nil
 			failMemory = true
 			defer func() { failMemory = false }()
-			_, err = providers.SummarizeMemory(ctx, "day", "Extract")
+			_, err = providers.SummarizeDailyMemory(ctx, "Extract", nil)
 			require.Error(t, err)
 			require.Equal(t, []string{tc.wantMemory}, calls)
 		})
@@ -341,7 +341,7 @@ func TestPersistentCompactionCountsLongSummaryWithSelectedConsumer(t *testing.T)
 			}
 			if tc.summary.Ref == compatible.Ref {
 				// This fixture still fits the compatible summarizer's memory budget.
-				if got, err := provider.SummarizeMemory(ctx, "day", "standalone memory"); err != nil || got != summary {
+				if got, err := provider.SummarizeDailyMemory(ctx, "standalone memory", nil); err != nil || got != summary {
 					t.Fatalf("standalone compatible memory summary returned %d bytes: %v", len(got), err)
 				}
 			}
@@ -468,7 +468,7 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.Summarize(ctx, "private compaction fixture")
 	require.NoError(t, err)
-	_, err = models.SummarizeMemory(ctx, "week", "private memory fixture")
+	_, err = models.SummarizeDailyMemory(ctx, "private memory fixture", nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"high", "low", "low"}, efforts)
 	_, channels := storetest.Open(t, t.TempDir())
@@ -816,7 +816,7 @@ func TestMixedArkResponsesAndChatEndpoints(t *testing.T) {
 	got, err = models.Summarize(ctx, "fixture")
 	require.NoError(t, err)
 	require.Equal(t, "accepted", got)
-	got, err = models.SummarizeMemory(ctx, "day", "notes")
+	got, err = models.SummarizeDailyMemory(ctx, "notes", nil)
 	require.NoError(t, err)
 	require.Equal(t, "memory fixture", got)
 	require.Equal(t, []string{"/api/plan/v3/responses", "/v1/chat/completions"}, paths)

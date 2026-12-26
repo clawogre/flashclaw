@@ -162,7 +162,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	normalAfter, err := store.ActiveEpoch(ctx, scope)
 	require.NoError(t, err)
 	var extracted []string
-	worker, err := Open(dir, new(vikingtest.Entries), nil, func(_ context.Context, _ string, payload string) (string, error) {
+	worker, err := Open(dir, new(vikingtest.Entries), nil, func(_ context.Context, _ sqlite.Scope, payload string, _ []string) (string, error) {
 		assert.NotContains(t, payload, "incognito")
 		var material dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &material))
@@ -178,7 +178,7 @@ func TestIncognitoPersistsHistoryAndNeverExtractsIt(t *testing.T) {
 	ids := make([]int64, 0, len(epochs))
 	for _, epoch := range epochs {
 		ids = append(ids, epoch.ID)
-		require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, time.Now(), nil))
+		require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, time.Now()))
 	}
 	assert.Contains(t, ids, normalBefore.ID)
 	assert.Contains(t, ids, normalAfter.ID)

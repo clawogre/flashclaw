@@ -281,7 +281,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	type budgetProvider interface {
 		conversation.Model
 		conversation.ImageSummarizer
-		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+		SummarizeDailyMemory(context.Context, string, []string) (string, error)
 	}
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
@@ -366,7 +366,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				{"primary", complete},
 				{"compaction", func() (string, error) { return provider.SummarizeWithImages(summaryCtx, text, []string{largeID}) }},
 				{"daily", func() (string, error) {
-					return provider.SummarizeDailyMemoryWithImages(summaryCtx, text, []string{largeID})
+					return provider.SummarizeDailyMemory(summaryCtx, text, []string{largeID})
 				}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -645,7 +645,7 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 	type providerWithSummary interface {
 		conversation.Model
 		conversation.ImageSummarizer
-		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+		SummarizeDailyMemory(context.Context, string, []string) (string, error)
 	}
 	for _, tc := range []struct{ backend, name string }{
 		{"openai", "undocumented-vision-fixture"},
@@ -741,7 +741,7 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 			if got, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || got != "fixture answer" || calls != 6 {
 				t.Fatalf("compaction failed: %q, %v", got, err)
 			}
-			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 7 {
+			if got, err := provider.SummarizeDailyMemory(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 7 {
 				t.Fatalf("daily extraction failed: %q, %v", got, err)
 			}
 		})
@@ -806,7 +806,7 @@ func TestCodexVisionPreservesModelIDsOnWire(t *testing.T) {
 			case "compaction":
 				_, err = p.SummarizeWithImages(ctx, "Compact this", []string{id})
 			case "daily memory":
-				_, err = p.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id})
+				_, err = p.SummarizeDailyMemory(ctx, "Extract this", []string{id})
 			}
 			if err != nil || calls != 1 {
 				t.Fatalf("vision request: calls = %d, err = %v", calls, err)

@@ -26,8 +26,7 @@ type summaryModel interface {
 }
 
 type memoryModel interface {
-	SummarizeMemory(context.Context, string, string) (string, error)
-	SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+	SummarizeDailyMemory(context.Context, string, []string) (string, error)
 }
 
 type turnModels struct {

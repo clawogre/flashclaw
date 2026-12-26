@@ -84,14 +84,12 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 	if _, err := p.Summarize(tools.WithTelegramTurn(t.Context()), "fixture transcript"); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"day", "week", "month"} {
-		_, err := p.SummarizeMemory(tools.WithTelegramTurn(t.Context()), kind, "fixture transcript")
-		require.NoError(t, err)
-	}
+	_, err := p.SummarizeDailyMemory(tools.WithTelegramTurn(t.Context()), "fixture transcript", nil)
+	require.NoError(t, err)
 	if _, err := p.Complete(tools.WithShellCompletion(t.Context()), messages); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 7 || p.prompt != testPrompt || len(messages) != 1 || messages[0].Content != "fixture" {
+	if requests.Load() != 5 || p.prompt != testPrompt || len(messages) != 1 || messages[0].Content != "fixture" {
 		t.Fatal("unexpected request count or mutation of the base prompt or messages")
 	}
 }

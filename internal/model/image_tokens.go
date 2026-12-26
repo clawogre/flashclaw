@@ -33,12 +33,7 @@ func IsUnboundedSummaryInput(operation string) bool {
 
 // IsBackgroundMemory reports whether the request generates a workspace note.
 func IsBackgroundMemory(operation string) bool {
-	switch operation {
-	case "model.memory.day", "model.memory.week", "model.memory.month":
-		return true
-	default:
-		return false
-	}
+	return operation == "model.memory.day"
 }
 
 // CheckImageTokens estimates the visible JSON structure and text with native

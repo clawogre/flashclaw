@@ -87,7 +87,7 @@ func TestWorkspaceExtractionSendsStoredToolCalls(t *testing.T) {
 			}), zap.NewNop())
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, w.Close()) })
-			require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil))
+			require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day))
 			require.EqualValues(t, 1, requests.Load())
 			saved, err := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)

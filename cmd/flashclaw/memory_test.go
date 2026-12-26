@@ -48,15 +48,8 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	periods := filepath.Join(dir, "memory")
 	require.NoError(t, os.Mkdir(periods, 0700))
 	now := time.Now().UTC()
-	const oldestDaysAgo = 21
-	for daysAgo, body := range map[int]string{
-		oldestDaysAgo: "weekly source " + secret,
-		14:            "failed source",
-		7:             "  ",
-	} {
-		name := now.AddDate(0, 0, -daysAgo).Format(time.DateOnly) + ".md"
-		require.NoError(t, os.WriteFile(filepath.Join(periods, name), []byte(body), 0600))
-	}
+	firstDay := now.AddDate(0, 0, -21)
+	require.NoError(t, os.WriteFile(filepath.Join(periods, firstDay.Format(time.DateOnly)+".md"), []byte("old local note"), 0600))
 
 	var requests []string // Written only by the worker and read after it joins.
 	old := http.DefaultTransport
@@ -71,28 +64,11 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			return nil, fmt.Errorf("unexpected model request: %s %s", r.Method, r.URL)
 		}
 		w := httptest.NewRecorder()
-		var kind string
-		switch {
-		case bytes.Contains(body, []byte("failed source")):
-			requests = append(requests, "failed")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = fmt.Fprintf(w, `{"error":{"message":%q}}`, "failed response "+secret)
-			return w.Result(), nil
-		case bytes.Contains(body, []byte("daily source "+secret)):
-			if !bytes.Contains(body, []byte("data:image/png;base64,")) {
-				t.Error("daily extraction did not resolve the scoped image")
-			}
-			kind = "day"
-		case bytes.Contains(body, []byte("weekly source "+secret)):
-			kind = "week"
-		case bytes.Contains(body, []byte("week result "+secret)):
-			kind = "month"
-		default:
-			t.Error("unexpected summary input")
-			return nil, fmt.Errorf("unrecognized summary input")
+		if !bytes.Contains(body, []byte("daily source "+secret)) || !bytes.Contains(body, []byte("data:image/png;base64,")) {
+			t.Error("daily extraction did not resolve the scoped image")
 		}
-		requests = append(requests, kind)
-		result := fmt.Sprintf(`[{"type":"事实","title":%q,"body":"","refs":[]}]`, kind+" result "+secret)
+		requests = append(requests, "day")
+		result := fmt.Sprintf(`[{"type":"事实","title":%q,"body":"","refs":[]}]`, "day result "+secret)
 		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, result)
 		return w.Result(), nil
 	})
@@ -138,7 +114,6 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	firstDay := now.AddDate(0, 0, -oldestDaysAgo)
 	_, err = history.ActivateRollups(ctx, firstDay.Format(time.DateOnly), "UTC")
 	require.NoError(t, err)
 	channels := sqlite.NewChannels(history, sqlite.MediaRoots{Images: root, Attachments: root})
@@ -190,7 +165,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		return
 	}
 
-	counts := map[string]int{}
+	generations := 0
 	for _, span := range spans {
 		attrs := map[string]string{}
 		for _, a := range span.Attributes {
@@ -201,43 +176,27 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		if attrs[observation+"type"] != "generation" {
 			continue
 		}
-		kind := strings.TrimPrefix(span.Name, "model.memory.")
 		input, output := attrs[observation+"input"], attrs[observation+"output"]
 		if span.StartTimeUnixNano == 0 || span.EndTimeUnixNano < span.StartTimeUnixNano {
 			t.Errorf("invalid generation timestamps for %s", span.Name)
 		}
-		status := attrs[metadata+"http_status"]
-		if status == "503" {
-			counts["failed"]++
-			if !strings.Contains(output, "failed response "+secret) {
-				t.Error("missing original failed weekly output")
-			}
-			if span.Name != "model.memory.week" || span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR ||
-				attrs[metadata+"failure_phase"] != "http_status" || !strings.Contains(input, "failed source") {
-				t.Error("missing failed weekly request details")
-			}
-			continue
-		}
-		counts[kind]++
-		if span.Name != "model.memory."+kind || status != "200" ||
+		generations++
+		if span.Name != "model.memory.day" || attrs[metadata+"http_status"] != "200" ||
 			attrs[observation+"model.name"] != "upstream-fixture" || attrs[metadata+"failure_phase"] != "" ||
 			attrs[observation+"usage_details"] != `{"input":10,"output":5,"total":15}` ||
 			attrs["langfuse.trace.name"] != "openai.summarize" || len(span.ParentSpanId) == 0 {
-			t.Errorf("unexpected generation attributes for %s: %v", kind, attrs)
+			t.Errorf("unexpected daily generation attributes: %v", attrs)
 		}
-		wantInput := map[string]string{"day": "daily source", "week": "weekly source", "month": "week result"}[kind]
-		if wantInput == "" || !strings.Contains(input, wantInput) || !strings.Contains(output, kind+" result") {
-			t.Errorf("missing synthetic %s input or output", kind)
+		if !strings.Contains(input, "daily source") || !strings.Contains(output, "day result") {
+			t.Error("missing synthetic daily input or output")
 		}
 	}
-	if len(counts) != 1 || counts["day"] != 1 {
-		t.Fatalf("generation counts = %v", counts)
-	}
+	require.Equal(t, 1, generations)
 }
 
 type fallbackMemorySummary struct{ memoryModel }
 
-func (fallbackMemorySummary) SummarizeMemory(context.Context, string, string) (string, error) {
+func (fallbackMemorySummary) SummarizeDailyMemory(context.Context, string, []string) (string, error) {
 	panic("memory summarizer called after worker initialization failed")
 }
 

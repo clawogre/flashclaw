@@ -278,7 +278,7 @@ func TestLocalProxyImageAndSummaries(t *testing.T) {
 			if kind == "compaction" {
 				result, err = m.Summarize(t.Context(), "fixture transcript")
 			} else {
-				result, err = m.SummarizeMemory(t.Context(), "week", "fixture transcript")
+				result, err = m.SummarizeDailyMemory(t.Context(), "fixture transcript", nil)
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "Workspace facts", result)

@@ -47,15 +47,15 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		telegramNote = "fixture Telegram note"
 	)
 	var extracted []string
-	summary := func(_ context.Context, kind, input string) (string, error) {
+	summary := func(_ context.Context, _ sqlite.Scope, input string, ids []string) (string, error) {
 		var payload struct {
 			Turns []struct {
 				User string
 				New  bool
 			}
 		}
-		if kind != "day" {
-			return "", errors.New("unexpected rollup in synthetic hourly pass")
+		if len(ids) != 0 {
+			return "", errors.New("unexpected image in synthetic text-only pass")
 		}
 		if err := json.Unmarshal([]byte(input), &payload); err != nil {
 			return "", err
@@ -100,7 +100,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 			})
 	}
 	require.NoError(t, channels.WaitForConnections(ctx))
-	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", time.Now(), channels.WorkspaceScopes, nil))
+	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", time.Now(), channels.WorkspaceScopes))
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

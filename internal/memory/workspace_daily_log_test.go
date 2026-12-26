@@ -86,7 +86,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			var calls int
-			worker, err := Open(dir, new(vikingtest.Entries), nil, func(context.Context, string, string) (string, error) {
+			worker, err := Open(dir, new(vikingtest.Entries), nil, func(context.Context, sqlite.Scope, string, []string) (string, error) {
 				calls++
 				switch tc.name {
 				case "no change":
@@ -98,10 +98,10 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, worker.Close()) })
 			worker.loc = time.UTC
-			err = worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil)
+			err = worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day)
 			require.NoError(t, err)
 			if tc.name == "publish" {
-				require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil))
+				require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day))
 			}
 			if tc.name == "excluded" {
 				assert.Zero(t, calls)

@@ -264,7 +264,7 @@ func TestCopilotLargeMemoryStreamAndChatLimit(t *testing.T) {
 				return copilotFixtureResponse(http.StatusOK, "text/event-stream", wire), nil
 			})
 			adapter := session.NewModel(model, "")
-			got, err := adapter.SummarizeMemory(t.Context(), "month", "fixture memory input")
+			got, err := adapter.SummarizeDailyMemory(t.Context(), "fixture memory input", nil)
 			require.NoError(t, err)
 			require.True(t, got == output, "memory stream changed the output")
 			_, err = adapter.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture chat input"}})

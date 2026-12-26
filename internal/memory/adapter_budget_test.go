@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -52,7 +53,7 @@ func TestLargeMemoryThroughAdaptersAndWriteback(t *testing.T) {
 			}), zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
-			run := func() error { return w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil) }
+			run := func() error { return w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day) }
 			require.Error(t, run())
 			saved, err := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
@@ -69,7 +70,7 @@ func TestLargeMemoryThroughAdaptersAndWriteback(t *testing.T) {
 	}
 }
 
-func memoryAdapter(t *testing.T, backend string, handler http.HandlerFunc) Summarizer {
+func memoryAdapter(t *testing.T, backend string, handler http.HandlerFunc) DailySummary {
 	t.Helper()
 	if backend == "x-proxy" {
 		server := httptest.NewServer(handler)
@@ -78,7 +79,7 @@ func memoryAdapter(t *testing.T, backend string, handler http.HandlerFunc) Summa
 		require.NoError(t, err)
 		adapter, err := proxy.NewModel("fixture-model", "", "")
 		require.NoError(t, err)
-		return adapter.SummarizeMemory
+		return unscopedSummary(adapter.SummarizeDailyMemory)
 	}
 	client := &http.Client{Transport: dailyTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -91,11 +92,17 @@ func memoryAdapter(t *testing.T, backend string, handler http.HandlerFunc) Summa
 		require.NoError(t, err)
 		adapter, err := gemini.NewModel("gemini-2.5-flash", "")
 		require.NoError(t, err)
-		return adapter.SummarizeMemory
+		return unscopedSummary(adapter.SummarizeDailyMemory)
 	}
 	adapter, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture-model", "synthetic-key", "", client)
 	require.NoError(t, err)
-	return adapter.SummarizeMemory
+	return unscopedSummary(adapter.SummarizeDailyMemory)
+}
+
+func unscopedSummary(summarize func(context.Context, string, []string) (string, error)) DailySummary {
+	return func(ctx context.Context, _ sqlite.Scope, input string, ids []string) (string, error) {
+		return summarize(ctx, input, ids)
+	}
 }
 
 func readMemoryAdapterInput(t *testing.T, r *http.Request, backend string) string {

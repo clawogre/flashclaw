@@ -15,12 +15,9 @@ import (
 // when some candidates were denied. Returning the input cursor ends the scan.
 type WorkspaceScopes func(context.Context, int64, int) ([]sqlite.ScopedIdentity, int64, error)
 
-type ScopedImageSummary func(context.Context, string, []string) (string, error)
-
 type workspaceExtraction struct {
 	store        *sqlite.Store
 	scopes       WorkspaceScopes
-	images       func(sqlite.ScopedIdentity) ScopedImageSummary
 	cursor       int64
 	epochCursors map[sqlite.Scope]int64
 }
@@ -28,11 +25,11 @@ type workspaceExtraction struct {
 // ActivateWorkspaceMemory configures hourly extraction before Run.
 // The scope provider checks current grants before extraction.
 func (w *Worker) ActivateWorkspaceMemory(ctx context.Context, store *sqlite.Store, zone string, now time.Time,
-	scopes WorkspaceScopes, images func(sqlite.ScopedIdentity) ScopedImageSummary) error {
+	scopes WorkspaceScopes) error {
 	if scopes == nil {
 		return errors.New("workspace memory requires authorized scope discovery")
 	}
-	extraction := &workspaceExtraction{store: store, scopes: scopes, images: images, epochCursors: make(map[sqlite.Scope]int64)}
+	extraction := &workspaceExtraction{store: store, scopes: scopes, epochCursors: make(map[sqlite.Scope]int64)}
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
 		return err
@@ -81,12 +78,8 @@ func (w *Worker) drainWorkspace(ctx context.Context) {
 		if len(epochs) == 0 {
 			continue
 		}
-		var summarizeImages ScopedImageSummary
-		if work.images != nil {
-			summarizeImages = work.images(scope)
-		}
 		epoch := epochs[0]
-		if err := w.ExtractWorkspaceEpoch(ctx, work.store, scope.Scope, epoch.ID, time.Now(), summarizeImages); err != nil {
+		if err := w.ExtractWorkspaceEpoch(ctx, work.store, scope.Scope, epoch.ID, time.Now()); err != nil {
 			work.epochCursors[scope.Scope] = epoch.ID
 			w.log.Error("Workspace memory extraction failed", memoryFailureFields(err, zap.Int64("epoch_id", epoch.ID))...)
 		}
