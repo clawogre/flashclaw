@@ -424,7 +424,9 @@ func TestFeishuSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 	at := time.Unix(0, 0)
 	history.rotate(at)
 	ctx := conversation.WithPublicSummarySink(t.Context(), func(text string, ref servicelog.PublicSummary) { history.appendSummary(at, text, ref) })
-	progresstest.ArkTextOnly(t, ctx, exact)
+	progresstest.ArkTextOnly(t, ctx, exact, "")
+	strong := "**" + strings.Repeat("山🙂", 49)
+	progresstest.ArkTextOnly(t, ctx, strong, "雪**")
 	history.appendSummary(at, exact+"雪\n不可见的后文", servicelog.PublicSummary{})
 	_, _, sealed := history.next()
 	require.True(t, sealed)
@@ -433,5 +435,6 @@ func TestFeishuSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 	markdown, ok := checkProgressCardBody(t, progressContent(card.content))
 	require.True(t, ok)
 	assert.Equal(t, "`08:00:00` ↪️ 已接入补充\n`08:00:00` 💭 "+exact+
-		"\n`08:00:00` 💭 "+strings.Repeat("山🙂", 49)+"山…", markdown)
+		"\n`08:00:00` 💭 "+strong+"**…"+
+		"\n`08:00:00` 💭 "+exact+"…", markdown)
 }
