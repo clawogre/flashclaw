@@ -194,7 +194,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	require.Equal(t, 1, generations)
 }
 
-type fallbackMemorySummary struct{ memoryModel }
+type fallbackMemorySummary struct{}
 
 func (fallbackMemorySummary) SummarizeDailyMemory(context.Context, string, []string) (string, error) {
 	panic("memory summarizer called after worker initialization failed")
