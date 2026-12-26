@@ -20,15 +20,6 @@ func NormalizeReplyWhitespace(ctx context.Context, text string) string {
 	return strings.TrimSpace(text)
 }
 
-type finalReplyFilterKey struct{}
-
-// WithFinalReplyFilter lets a transport prepare completed assistant text before
-// Session saves it. The filter may stage metadata in memory and must leave
-// file access and delivery to the transport after persistence.
-func WithFinalReplyFilter(ctx context.Context, filter func(string) string) context.Context {
-	return context.WithValue(ctx, finalReplyFilterKey{}, filter)
-}
-
 type finalReplyPartsFilterKey struct{}
 
 // WithFinalReplyPartsFilter lets the channel clean the visible non-final text
@@ -40,24 +31,14 @@ func WithFinalReplyPartsFilter(ctx context.Context, filter func(prefix, final st
 
 // FilterFinalReply is called by providers only for accepted final assistant text.
 func FilterFinalReply(ctx context.Context, text string) string {
-	if filter, _ := ctx.Value(finalReplyPartsFilterKey{}).(func(string, string) string); filter != nil {
-		return filter("", text)
-	}
-	if filter, _ := ctx.Value(finalReplyFilterKey{}).(func(string) string); filter != nil {
-		return filter(text)
-	}
-	return text
+	return FilterFinalReplyParts(ctx, "", text)
 }
 
 // FilterFinalReplyParts preserves the boundary between visible preliminary
-// text and the accepted final assistant text. The ordinary final-reply filter
-// still sees exactly one final segment and is never run on the prefix.
+// text and the accepted final assistant text.
 func FilterFinalReplyParts(ctx context.Context, prefix, final string) string {
 	if filter, _ := ctx.Value(finalReplyPartsFilterKey{}).(func(string, string) string); filter != nil {
 		return filter(prefix, final)
-	}
-	if final != "" {
-		final = FilterFinalReply(ctx, final)
 	}
 	return prefix + final
 }

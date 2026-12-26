@@ -51,9 +51,12 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 				return w.Result(), nil
 			}))
 			calls := 0
-			ctx := conversation.WithFinalReplyFilter(t.Context(), func(text string) string {
+			ctx := conversation.WithFinalReplyPartsFilter(t.Context(), func(prefix, text string) string {
+				if text == "" {
+					return prefix
+				}
 				calls++
-				if text != raw {
+				if prefix != "" || text != raw {
 					t.Errorf("filter got %q, want final assistant text", text)
 				}
 				return filtered

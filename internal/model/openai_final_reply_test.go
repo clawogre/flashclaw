@@ -37,9 +37,12 @@ func TestOpenAIFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 			require.NoError(t, err)
 			p.tools = &openAIToolStub{}
 			calls := 0
-			ctx := conversation.WithFinalReplyFilter(t.Context(), func(text string) string {
+			ctx := conversation.WithFinalReplyPartsFilter(t.Context(), func(prefix, text string) string {
+				if text == "" {
+					return prefix
+				}
 				calls++
-				if text != raw {
+				if prefix != "" || text != raw {
 					t.Errorf("filter got %q, want final assistant text", text)
 				}
 				return filtered
