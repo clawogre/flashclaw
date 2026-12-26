@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-
-	"flashclaw/internal/tracing"
 )
 
 const (
@@ -87,14 +85,7 @@ func WithRecordedShellCompletionSource(ctx context.Context, claim func(context.C
 	return context.WithValue(ctx, recordedShellCompletionSourceKey{}, claim)
 }
 
-type shellCompletionSourceKey struct{}
-
 type shellCompletionInputKey struct{}
-
-// WithShellCompletionSource supplies real exits at provider request boundaries.
-func WithShellCompletionSource(ctx context.Context, take func(int) ([]ShellCompletion, error)) context.Context {
-	return context.WithValue(ctx, shellCompletionSourceKey{}, take)
-}
 
 // TakeShellCompletionInput claims only what fits in the next provider request.
 func TakeShellCompletionInput(ctx context.Context, requestRoom int) (string, error) {
@@ -109,9 +100,8 @@ func TakeShellCompletionInput(ctx context.Context, requestRoom int) (string, err
 }
 
 func (s *Session) withPersistedShellCompletions(ctx context.Context, id *int64) context.Context {
-	take, _ := ctx.Value(shellCompletionSourceKey{}).(func(int) ([]ShellCompletion, error))
 	claim, _ := ctx.Value(recordedShellCompletionSourceKey{}).(func(context.Context, int64, int) ([]ShellCompletion, error))
-	if take == nil && claim == nil {
+	if claim == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, shellCompletionInputKey{}, func(limit int) (string, error) {
@@ -119,26 +109,10 @@ func (s *Session) withPersistedShellCompletions(ctx context.Context, id *int64) 
 		if *id == 0 {
 			return "", nil
 		}
-		if claim != nil {
-			events, err := claim(ctx, *id, limit)
-			if err != nil {
-				return "", &sessionError{ErrHistory, "claim and save shell completions", err}
-			}
-			return renderShellCompletions(events), nil
-		}
-		events, err := take(limit)
+		events, err := claim(ctx, *id, limit)
 		if err != nil {
-			return "", &sessionError{ErrHistory, "claim shell completions", err}
+			return "", &sessionError{ErrHistory, "claim and save shell completions", err}
 		}
-		if len(events) == 0 {
-			return "", nil
-		}
-		live, history := shellCompletionInputs(events)
-		if err := s.store.AddTurnInputs(ctx, s.key, *id, history); err != nil {
-			tracing.Persistence(ctx, "history.add_shell_completions", "failed")
-			return "", &sessionError{ErrHistory, "save shell completions", err}
-		}
-		tracing.Persistence(ctx, "history.add_shell_completions", "saved")
-		return live, nil
+		return renderShellCompletions(events), nil
 	})
 }
