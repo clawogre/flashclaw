@@ -27,10 +27,11 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 		require.NoError(t, writeSkill(skill[0], skill[1]))
 	}
 	const label = "Workspace skill catalog"
+	const shellRequestIndex = 4 // After two chat requests, compaction, and daily extraction.
 	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
 		load := slices.ContainsFunc(req.Tools, func(tool openAITool) bool { return tool.Function.Name == "load_skill" })
 		legacy := slices.ContainsFunc(req.Tools, func(tool openAITool) bool { return tool.Function.Name == "list_skills" })
-		if load != (i < 2 || i == 6) || legacy || (i >= 2 && i < 6 && len(req.Tools) != 0) {
+		if load != (i < 2 || i == shellRequestIndex) || legacy || (i >= 2 && i < shellRequestIndex && len(req.Tools) != 0) {
 			t.Errorf("request %d has unexpected tools", i)
 		}
 		var system string
@@ -58,7 +59,7 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 				strings.Contains(system, "private body") || strings.Contains(system, "ignored metadata") {
 				t.Errorf("request %d has unexpected system prompt %q", i, system)
 			}
-		} else if strings.Contains(system, label) || (i == 6 && system != testPrompt) {
+		} else if strings.Contains(system, label) || (i == shellRequestIndex && system != testPrompt) {
 			t.Errorf("request %d has unexpected system prompt %q", i, system)
 		}
 		if i == 0 {
@@ -89,7 +90,7 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 	if _, err := p.Complete(tools.WithShellCompletion(t.Context()), messages); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 5 || p.prompt != testPrompt || len(messages) != 1 || messages[0].Content != "fixture" {
+	if requests.Load() != shellRequestIndex+1 || p.prompt != testPrompt || len(messages) != 1 || messages[0].Content != "fixture" {
 		t.Fatal("unexpected request count or mutation of the base prompt or messages")
 	}
 }
