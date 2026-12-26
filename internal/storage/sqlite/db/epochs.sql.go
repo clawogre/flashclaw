@@ -217,24 +217,17 @@ const listPendingEpochs = `-- name: ListPendingEpochs :many
 SELECT id, conversation_id, base_summary, base_summary_memory_safe, base_through_turn_id, owned_after_turn_id, stable_through_turn_id, memorized_through_turn_id, closed_at, pending_daily_day, pending_daily_through_turn_id FROM context_epochs
 WHERE conversation_id=?1 AND id>?2
   AND stable_through_turn_id>memorized_through_turn_id
-  AND (CAST(?3 AS INTEGER)=0 OR pending_daily_day IS NOT NULL)
-ORDER BY id LIMIT ?4
+ORDER BY id LIMIT ?3
 `
 
 type ListPendingEpochsParams struct {
 	ConversationID int64
 	AfterID        int64
-	Prepared       int64
 	PageSize       int64
 }
 
 func (q *Queries) ListPendingEpochs(ctx context.Context, arg ListPendingEpochsParams) ([]ContextEpoch, error) {
-	rows, err := q.db.QueryContext(ctx, listPendingEpochs,
-		arg.ConversationID,
-		arg.AfterID,
-		arg.Prepared,
-		arg.PageSize,
-	)
+	rows, err := q.db.QueryContext(ctx, listPendingEpochs, arg.ConversationID, arg.AfterID, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
