@@ -54,7 +54,7 @@ Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/000
 
 ## 构建与版本
 
-版本格式为 `v年.月.当月序号`，年份取后两位，序号每月从 `1` 起。发布时在干净的发布 tag 上，从仓库根目录执行 `./scripts/build.sh`（可传入输出路径）。脚本将该 tag 注入二进制，并保留 Go 的 Git 提交元数据；未打发布 tag 或工作树有改动时显示 `dev`。直接用 `go build` 不会注入发布版本。
+版本格式为 `v年.月.发布序号`（年份取后两位）。编号规则见[创建发布 tag](#创建发布-tag)。发布时在干净的发布 tag 上，从仓库根目录执行 `./scripts/build.sh`（可传入输出路径）。脚本将该 tag 注入二进制，并保留 Go 的 Git 提交元数据；未打发布 tag 或工作树有改动时显示 `dev`。直接用 `go build` 不会注入发布版本。
 
 本机查询用 `./flashclaw --version`，无需配置文件。如果要核对 systemd **正在运行**的二进制，而不是磁盘上待切换的文件：
 
