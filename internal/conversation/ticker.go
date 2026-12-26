@@ -286,26 +286,9 @@ func historicalTickerInput(text string) string {
 
 type tickerSourceKey struct{}
 
-type tickerSource struct {
-	platform tickerPlatform
-	take     func(int) ([]TickerEvent, error)
-	claim    func(context.Context, Key, int64, int) (string, error)
-}
-
-// WithTickerSource supplies timer events only at the start of a model request.
-// Unlike user follow-ups, timer events never cancel or supersede a response.
-func WithTickerSource(ctx context.Context, take func(int) ([]TickerEvent, error)) context.Context {
-	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{platform: telegramTickerPlatform, take: take})
-}
-
-// WithFeishuTickerSource supplies platform timer events at model request boundaries.
-func WithFeishuTickerSource(ctx context.Context, take func(int) ([]TickerEvent, error)) context.Context {
-	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{platform: feishuTickerPlatform, take: take})
-}
-
 // WithRecordedTickerSource claims events together with their persisted input.
 func WithRecordedTickerSource(ctx context.Context, claim func(context.Context, Key, int64, int) (string, error)) context.Context {
-	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{claim: claim})
+	return context.WithValue(ctx, tickerSourceKey{}, claim)
 }
 
 // WithRecordedFeishuTickerSource binds a Feishu timer claim callback.
@@ -324,7 +307,7 @@ func takeTickerInput(ctx context.Context, requestRoom, minBatch int) (string, er
 		return "", err
 	}
 	limit := max(tickerRequestLimit(requestRoom), minBatch)
-	if source, _ := ctx.Value(tickerSourceKey{}).(tickerSource); source.claim != nil && TickerRequestProbe(ctx) != nil {
+	if claim, _ := ctx.Value(tickerSourceKey{}).(func(context.Context, Key, int64, int) (string, error)); claim != nil && TickerRequestProbe(ctx) != nil {
 		limit = MaxPendingTickerEvents
 	}
 	if limit == 0 {
@@ -344,45 +327,26 @@ func tickerRequestLimit(requestRoom int) int {
 }
 
 func (s *Session) withPersistedTickerInputs(ctx context.Context, id *int64) context.Context {
-	source, _ := ctx.Value(tickerSourceKey{}).(tickerSource)
-	if source.claim != nil {
-		return context.WithValue(ctx, tickerInputKey{}, func(requestCtx context.Context, limit int) (string, error) {
-			defer observeTurnPersistence(requestCtx)()
-			if err := requestCtx.Err(); err != nil {
-				return "", err
-			}
-			if *id == 0 {
-				return "", nil
-			}
-			input, err := source.claim(requestCtx, s.key, *id, min(limit, MaxPendingTickerEvents))
-			if err != nil {
-				tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
-				return "", &sessionError{ErrHistory, "claim and save timer events", err}
-			}
-			if input != "" {
-				tracing.Persistence(requestCtx, "history.claim_ticker_events", "saved")
-			}
-			return input, nil
-		})
-	}
-	if source.take == nil {
+	claim, _ := ctx.Value(tickerSourceKey{}).(func(context.Context, Key, int64, int) (string, error))
+	if claim == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, tickerInputKey{}, func(_ context.Context, limit int) (string, error) {
-		defer observeTurnPersistence(ctx)()
-		events, err := source.take(limit)
-		if err != nil {
-			return "", &sessionError{ErrHistory, "claim timer events", err}
+	return context.WithValue(ctx, tickerInputKey{}, func(requestCtx context.Context, limit int) (string, error) {
+		defer observeTurnPersistence(requestCtx)()
+		if err := requestCtx.Err(); err != nil {
+			return "", err
 		}
-		if len(events) == 0 {
+		if *id == 0 {
 			return "", nil
 		}
-		input := source.platform.render(events)
-		if err := s.store.AddTurnInputs(ctx, s.key, *id, input); err != nil {
-			tracing.Persistence(ctx, "history.add_ticker_events", "failed")
-			return "", &sessionError{ErrHistory, "save timer events", err}
+		input, err := claim(requestCtx, s.key, *id, min(limit, MaxPendingTickerEvents))
+		if err != nil {
+			tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
+			return "", &sessionError{ErrHistory, "claim and save timer events", err}
 		}
-		tracing.Persistence(ctx, "history.add_ticker_events", "saved")
+		if input != "" {
+			tracing.Persistence(requestCtx, "history.claim_ticker_events", "saved")
+		}
 		return input, nil
 	})
 }
