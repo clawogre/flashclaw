@@ -22,7 +22,7 @@ func TestRetryOnlyRejectedHTTPRound(t *testing.T) {
 	rejected := MarkHTTPRejection(resp, base)
 	var used bool
 	assert.False(t, RetryRejected(t.Context(), rejected, &used), "standalone call has no inbox")
-	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) { return nil, nil })
+	ctx := conversation.WithUserInputFollowUpSource(t.Context(), func() ([]conversation.UserInput, error) { return nil, nil })
 	assert.True(t, RetryRejected(ctx, rejected, &used))
 	assert.False(t, RetryRejected(ctx, rejected, &used))
 	assert.False(t, RetryRejected(ctx, nil, &used))
@@ -61,10 +61,10 @@ func TestRateLimitedRoundRegroupsWithoutRepeatingInput(t *testing.T) {
 	defer svc.Close()
 	p, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
 	require.NoError(t, err)
-	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
+	ctx := conversation.WithUserInputFollowUpSource(t.Context(), func() ([]conversation.UserInput, error) {
 		select {
 		case text := <-pending:
-			return []string{text}, nil
+			return []conversation.UserInput{{Text: text}}, nil
 		default:
 			return nil, nil
 		}

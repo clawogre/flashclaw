@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -43,7 +44,7 @@ func TestFeishuTickerCommandAuthorityAndDelivery(t *testing.T) {
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			if phase == "timer" {
 				encode := func() ([]byte, error) { return json.Marshal(messages) }
-				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) {
+				_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) {
 					messages = append(messages, conversation.Message{Role: "user", Content: batch[0]})
 				}, encode, encode)
 				require.NoError(t, err)

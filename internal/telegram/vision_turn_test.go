@@ -702,12 +702,12 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 						writes++
 					}
 				})
-				ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+				ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 					if !pending {
 						return nil, nil
 					}
 					pending = false
-					return []string{queued}, nil
+					return []conversation.UserInput{{Text: queued}}, nil
 				})
 
 				done := make(chan error, 1)

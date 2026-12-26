@@ -17,13 +17,14 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
 func dispatchQuestionModel(ctx context.Context) (context.Context, func(), error) {
 	encode := func() ([]byte, error) { return []byte("{}"), nil }
-	if _, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode); err != nil {
+	if _, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode); err != nil {
 		return nil, nil, err
 	}
 	return conversation.DispatchModelRequest(ctx)

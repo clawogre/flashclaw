@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 )
 
 func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
@@ -243,7 +244,7 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 	if err != nil || got != "final answer" || requests.Load() != 2 || executions != callCount {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
-	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 1 || pending[0] != "during final answer" {
+	if pending, err := conversationtest.TakeFollowUpTexts(ctx); err != nil || len(pending) != 1 || pending[0] != "during final answer" {
 		t.Fatalf("pending follow-ups = %q, err=%v", pending, err)
 	}
 }

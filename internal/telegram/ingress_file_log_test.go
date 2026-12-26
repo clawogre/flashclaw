@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
@@ -110,7 +111,7 @@ func TestTelegramFollowUpFileLogKeepsReceivingTurnOnRetransmit(t *testing.T) {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-			items, err := conversation.TakeFollowUps(ctx)
+			items, err := conversationtest.TakeFollowUpTexts(ctx)
 			assert.NoError(t, err)
 			assert.Equal(t, []string{"synthetic supplement"}, items)
 			return "synthetic reply", err

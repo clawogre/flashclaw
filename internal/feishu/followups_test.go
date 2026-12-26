@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
@@ -473,7 +474,7 @@ func TestFeishuImageFollowUpCancellation(t *testing.T) {
 	})
 	result := make(chan error, 1)
 	go func() {
-		batch, err := conversation.TakeFollowUps(checkpoint)
+		batch, err := conversationtest.TakeFollowUpTexts(checkpoint)
 		assert.Empty(t, batch)
 		result <- err
 	}()
@@ -565,7 +566,7 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	var reactions sync.WaitGroup
 	b := bot{react: func(context.Context, string) { t.Error("reacted to unsaved input") }}
 	session := conversation.New(modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-		batch, err := conversation.TakeFollowUps(ctx)
+		batch, err := conversationtest.TakeFollowUpTexts(ctx)
 		assert.Empty(t, batch)
 		return "", err
 	}), failingFollowUpStore{bound.History}, key)
@@ -592,7 +593,7 @@ func TestFeishuFollowUpClaimAndCancellation(t *testing.T) {
 	turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope}
 	var claimed bool
 	checkpoint := turn.withTurnInput(t.Context(), scope, turnInputOptions{claimed: func() bool { return claimed }})
-	batch, err := conversation.TakeFollowUps(checkpoint)
+	batch, err := conversationtest.TakeFollowUpTexts(checkpoint)
 	require.NoError(t, err)
 	assert.Empty(t, batch)
 	assert.Equal(t, []laneWork{next}, l.waiting)
@@ -600,7 +601,7 @@ func TestFeishuFollowUpClaimAndCancellation(t *testing.T) {
 	assert.Empty(t, l.consumed)
 
 	claimed = true
-	batch, err = conversation.TakeFollowUps(checkpoint)
+	batch, err = conversationtest.TakeFollowUpTexts(checkpoint)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"first"}, batch)
 	assert.Equal(t, []string{"om_next"}, l.consumed)
@@ -609,7 +610,7 @@ func TestFeishuFollowUpClaimAndCancellation(t *testing.T) {
 	l.waiting = append(l.waiting, last)
 	q.pending++
 	cancel()
-	batch, err = conversation.TakeFollowUps(checkpoint)
+	batch, err = conversationtest.TakeFollowUpTexts(checkpoint)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, batch)
 	assert.Equal(t, []laneWork{last}, l.waiting)
@@ -628,7 +629,7 @@ func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 		var posted []string
 		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 			model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.Empty(t, batch)
 				return messages[len(messages)-1].Content, err
 			}),
@@ -688,10 +689,10 @@ func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 			q := &inbox{pending: len(l.waiting)}
 			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope}
 			checkpoint := turn.withTurnInput(ctx, scope, turnInputOptions{})
-			batch, err := conversation.TakeFollowUps(checkpoint)
+			batch, err := conversationtest.TakeFollowUpTexts(checkpoint)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"first", "second"}, batch)
-			batch, err = conversation.TakeFollowUps(checkpoint)
+			batch, err = conversationtest.TakeFollowUpTexts(checkpoint)
 			require.NoError(t, err)
 			assert.Empty(t, batch)
 			assert.Equal(t, []laneWork{tc.barrier, work("later")}, l.waiting)

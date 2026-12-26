@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -51,7 +52,7 @@ func TestFeishuTimerShutdownRequiresDurableClaim(t *testing.T) {
 			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					encode := func() ([]byte, error) { return []byte("{}"), nil }
-					_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+					_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 					if !assert.NoError(t, err) {
 						return "", err
 					}
@@ -206,7 +207,7 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 			},
 			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 				encode := func() ([]byte, error) { return []byte("{}"), nil }
-				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+				_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 				if err != nil {
 					return "", err
 				}
@@ -525,7 +526,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				if err := b.receiver(restarted)(ctx, followUp); err != nil {
 					return "", err
 				}
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.Equal(t, []string{"fresh detail"}, batch)
 				if err != nil {
 					return "", err
@@ -673,7 +674,7 @@ func TestFeishuTimerPostKeepsTimeAfterSlowProgress(t *testing.T) {
 					},
 					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 						encode := func() ([]byte, error) { return []byte("{}"), nil }
-						_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+						_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 						if err != nil {
 							return "", err
 						}

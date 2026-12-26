@@ -55,14 +55,6 @@ func withTickerFirstRequestGate(ctx context.Context, prepare func(context.Contex
 	return context.WithValue(ctx, tickerFirstRequestKey{}, &tickerFirstRequestGate{prepare: prepare})
 }
 
-// PrepareModelRequest provides a text-only view of appended inputs.
-func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error), recoverTickerRoom ...tickerRequestRecovery) ([]byte, error) {
-	return PrepareModelRequestWithMessages(ctx, maxBytes, func(batch []Message) error {
-		appendUser(followUpTexts(batch))
-		return nil
-	}, encode, encodeBatch, recoverTickerRoom...)
-}
-
 // PrepareModelRequestWithMessages appends newly available inputs in priority order before
 // an inference request. The provider owns the user-role encoding and enforces
 // its request size limit. Event sources receive the remaining encoded budget.
@@ -88,7 +80,7 @@ func PrepareModelRequestWithMessages(ctx context.Context, maxBytes func() int, a
 		}
 		return body, err
 	}
-	followUps, err := takeFollowUpMessages(ctx)
+	followUps, err := TakeFollowUpMessages(ctx)
 	if err != nil {
 		return nil, err
 	}

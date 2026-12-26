@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
@@ -53,7 +54,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 			if err := b.receiver(q)(ctx, followUp); err != nil {
 				return "", err
 			}
-			batch, err := conversation.TakeFollowUps(ctx)
+			batch, err := conversationtest.TakeFollowUpTexts(ctx)
 			assert.Equal(t, []string{"supplement"}, batch)
 			if err != nil {
 				return "", err
@@ -224,7 +225,7 @@ func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 			if conversation.HasTickerFirstRequestGate(ctx) {
 				var inputs []string
 				encode := func() ([]byte, error) { return []byte(strings.Join(inputs, "\n")), nil }
-				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 },
+				_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 },
 					func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
 				if err != nil {
 					return "", err

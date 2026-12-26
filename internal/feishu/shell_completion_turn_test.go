@@ -25,6 +25,7 @@ import (
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -555,7 +556,7 @@ func TestFeishuShellCompletionConsumesFollowUpsAndUpdatesCard(t *testing.T) {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-			batch, err := conversation.TakeFollowUps(ctx)
+			batch, err := conversationtest.TakeFollowUpTexts(ctx)
 			consumed <- batch
 			return "shell result", err
 		}),
@@ -749,7 +750,7 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.NoError(t, err)
 				assert.Empty(t, batch)
 				return "fixture final", nil

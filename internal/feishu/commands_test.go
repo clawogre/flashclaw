@@ -16,6 +16,7 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
@@ -113,7 +114,7 @@ func TestFeishuResetCancelsWaitAndDropsOldImage(t *testing.T) {
 			if in.id == first.id {
 				ctx = ctx.(queuedTurnContext).withTurnInput(ctx, scopeFor(fixtureConfig, in), turnInputOptions{})
 				result <- tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", "{}").Output
-				batch, err := conversation.TakeFollowUps(ctx)
+				batch, err := conversationtest.TakeFollowUpTexts(ctx)
 				assert.ErrorIs(t, err, context.Canceled)
 				assert.Empty(t, batch)
 				select {

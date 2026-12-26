@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/vision"
@@ -129,7 +130,7 @@ func prepareTestTimerRequest(ctx context.Context, messages []conversation.Messag
 	}
 	messages = slices.Clone(messages)
 	encode := func() ([]byte, error) { return json.Marshal(messages) }
-	_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(inputs []string) {
+	_, err := conversationtest.PrepareTextModelRequest(ctx, func() int { return 1 << 20 }, func(inputs []string) {
 		for _, input := range inputs {
 			messages = append(messages, conversation.Message{Role: "user", Content: input})
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 )
 
@@ -77,7 +78,7 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, record(0, "saved output"))
 		for _, want := range []string{"follow-up A", "follow-up B"} {
-			batch, err := conversation.TakeFollowUps(ctx)
+			batch, err := conversationtest.TakeFollowUpTexts(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{want}, batch)
 		}
@@ -87,10 +88,10 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 		return "saved answer", nil
 	}}
 	followups := []string{"follow-up A", "follow-up B"}
-	turnCtx := conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+	turnCtx := conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 		batch := followups[:1]
 		followups = followups[1:]
-		return batch, nil
+		return conversationtest.TextInputs(batch...), nil
 	})
 	tgSession := conversation.New(model, tg, key)
 	reply, err := tgSession.Reply(conversation.WithReplyTarget(turnCtx, "prior reference"), strings.Repeat("initial ", 50))

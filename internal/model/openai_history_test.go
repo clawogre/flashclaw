@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
@@ -172,10 +173,10 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 				provider.tools = tool
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
-				ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+				ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 					batch := pending
 					pending = nil
-					return batch, nil
+					return conversationtest.TextInputs(batch...), nil
 				})
 				reply, err := conversation.New(provider, store, key).Reply(ctx, " "+initial+" ")
 				if reply != "" || err == nil || requests != 2 || effects != 1 {
@@ -246,10 +247,10 @@ func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
 			if tc.requests == 0 {
 				pending <- supplement
 			}
-			ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+			ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 				select {
 				case text := <-pending:
-					return []string{text}, nil
+					return []conversation.UserInput{{Text: text}}, nil
 				default:
 					return nil, nil
 				}

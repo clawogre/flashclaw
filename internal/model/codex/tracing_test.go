@@ -30,6 +30,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -364,10 +365,10 @@ func TestTraceCodexAttempts(t *testing.T) {
 	var shown []string
 	turnCtx = conversation.WithReasoningSummarySink(turnCtx, func(text string) { shown = append(shown, text) })
 	batch := []string{"fixture follow-up"}
-	turnCtx = conversation.WithFollowUpSource(turnCtx, func() ([]string, error) {
+	turnCtx = conversation.WithUserInputFollowUpSource(turnCtx, func() ([]conversation.UserInput, error) {
 		pending := batch
 		batch = nil
-		return pending, nil
+		return conversationtest.TextInputs(pending...), nil
 	})
 	reply, err := session.Reply(turnCtx, "fixture question "+testBotToken)
 	turn.End(err)

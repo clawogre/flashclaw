@@ -213,16 +213,16 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 				want = append(want, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 			}
 			want = append(want, Message{Role: "user", Content: initialInput})
-			batch, err := TakeFollowUps(ctx)
+			batch, err := takeTextFollowUps(ctx)
 			if err != nil || !reflect.DeepEqual(request, want) || !slices.Equal(batch, []string{"follow-up"}) {
 				t.Fatalf("rebuilt request = %+v", request)
 			}
 			return "answer", nil
 		},
 	}
-	ctx := WithFollowUpSource(t.Context(), func() ([]string, error) {
+	ctx := WithUserInputFollowUpSource(t.Context(), func() ([]UserInput, error) {
 		followUps++
-		return []string{" follow-up "}, nil
+		return []UserInput{{Text: " follow-up "}}, nil
 	})
 	ctx = WithCompactionObserver(ctx, func(progress CompactionProgress) {
 		switch progress.Phase {

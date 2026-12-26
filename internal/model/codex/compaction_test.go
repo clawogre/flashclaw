@@ -151,7 +151,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			require.NoError(t, err)
 			tool := &countTool{}
 			model.tools = tool
-			ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
+			ctx := conversation.WithUserInputFollowUpSource(t.Context(), func() ([]conversation.UserInput, error) {
 				t.Error("summary request polled follow-ups")
 				return nil, nil
 			})
