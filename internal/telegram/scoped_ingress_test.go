@@ -211,12 +211,12 @@ func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	path := filepath.Join(side, legacyDir, filepath.FromSlash(ref))
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte("synthetic voice bytes"), 0600))
-	require.NoError(t, store.SaveMedia(ctx, scope, legacyRoot, nil, []sqlite.MediaPart{
-		{MessageKey: "10", Kind: "voice", FileRef: new(ref)},
-	}))
 	session, err := bindTopic(ctx, channels, 101, 42, allowed, key, nil, nil)
 	require.NoError(t, err)
 	defer session.Close()
+	require.NoError(t, session.SaveMedia(ctx, nil, []sqlite.MediaPart{
+		{MessageKey: "10", Kind: "voice", FileRef: new(ref)},
+	}))
 	groups := scopedMediaGroups{session: session, userID: 42}
 	got, err := groups.receiveAttachment(ctx, nil, &mediaTransport{dataDir: session.DataDirectory()}, key,
 		incoming{messageID: 10, mediaSenderID: 42, attachment: &attachment{kind: "voice"}})

@@ -100,11 +100,16 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	defer imageRoot.Close()
 	roots := MediaRoots{Images: imageRoot, Attachments: root}
 	require.NoError(t, root.Mkdir(strconv.FormatInt(a.ID(), 10), 0700))
-	aRoot, aMedia, err := store.OpenMedia(roots, a)
-	require.NoError(t, err)
-	defer aRoot.Close()
-	_, bMedia, err := store.OpenMedia(roots, b)
-	require.NoError(t, err)
+	bind := func(store *Store, topic string, thread int) *ChannelSession {
+		t.Helper()
+		identity := Identity{Channel: "telegram", Connector: "connection", Principal: "owner", ChatKind: "group", Chat: "group", Thread: topic}
+		session, err := NewChannels(store, roots).Bind(ctx, identity, nil, conversation.Key{ChatID: -1, ThreadID: thread}, nil, allowFixture, false)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, session.Close()) })
+		return session
+	}
+	owned, other := bind(store, "topic:7", 7), bind(store, "topic:9", 9)
+	aRoot, aMedia, bMedia := owned.legacy, owned.Images, other.Images
 	first, err := aMedia.Put(ctx, bytes.NewReader(data[0].Bytes()))
 	require.NoError(t, err)
 	second, err := aMedia.Put(ctx, bytes.NewReader(data[1].Bytes()))
@@ -138,23 +143,25 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	_, err = store.AppendToolRound(ctx, a, id, "again", calls)
 	require.NoError(t, err)
 	parts := []MediaPart{{MessageKey: "11", Kind: "image", ImageID: &first}, {MessageKey: "12", Kind: "image", ImageID: &second}}
-	require.Error(t, store.SaveMedia(ctx, b, root, new("album"), parts))
-	none, err := store.MediaByMessage(ctx, b, "11")
+	require.Error(t, other.SaveMedia(ctx, new("album"), parts))
+	_, none, err := other.MediaBundle(ctx, "11", "")
 	require.NoError(t, err)
 	require.Empty(t, none)
-	require.NoError(t, store.SaveMedia(ctx, a, root, new("album"), parts))
+	require.NoError(t, owned.SaveMedia(ctx, new("album"), parts))
 	for _, part := range parts {
-		group, err := store.MediaByMessage(ctx, a, part.MessageKey)
+		_, group, err := owned.MediaBundle(ctx, part.MessageKey, "")
 		require.NoError(t, err)
 		assert.Equal(t, parts, group)
 	}
-	doc := []MediaPart{{MessageKey: "13", Kind: "document", FileRef: new("test.txt")}}
-	require.NoError(t, aRoot.WriteFile("test.txt", []byte("text"), 0600))
-	require.NoError(t, store.SaveMedia(ctx, a, root, nil, doc))
-	f, err := store.OpenAttachment(ctx, a, root, "13", 0)
+	const ref = "media/inbound/legacy/test.txt"
+	doc := []MediaPart{{MessageKey: "13", Kind: "document", FileRef: new(ref)}}
+	require.NoError(t, aRoot.MkdirAll(filepath.Dir(ref), 0700))
+	require.NoError(t, aRoot.WriteFile(ref, []byte("text"), 0600))
+	require.NoError(t, owned.SaveMedia(ctx, nil, doc))
+	resolved, err := owned.TelegramAttachmentPath(ctx, "13", 0)
 	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	_, err = store.OpenAttachment(ctx, b, root, "13", 0)
+	require.Equal(t, filepath.Join(aRoot.Name(), ref), resolved)
+	_, err = other.TelegramAttachmentPath(ctx, "13", 0)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = store.StartTurn(ctx, c, Input{ImageIDs: []string{first}}, false, fixtureTime)
 	assert.ErrorIs(t, err, vision.ErrImageNotFound)
@@ -177,12 +184,18 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	assert.Nil(t, history[0].Steps[3].Calls[0].Result)
 	assert.Contains(t, history[0].Steps[3].Calls[0].HistoryResult(), "execution status unknown")
 	require.ErrorIs(t, reopened.AppendInput(ctx, recovered, id, Input{Body: "late"}), ErrNotFound)
+	rebound := bind(reopened, "topic:7", 7)
 	var replayIDs []string
-	_, err = reopened.Replay(ctx, recovered, roots, 0, id, 8, func(_, _ int64, _ int, id string, _ vision.Image) {
-		replayIDs = append(replayIDs, id)
-	})
-	require.NoError(t, err)
+	for _, step := range history[0].Steps {
+		replayIDs = append(replayIDs, step.ImageIDs...)
+		for _, call := range step.Calls {
+			replayIDs = append(replayIDs, call.ImageIDs...)
+		}
+	}
 	assert.Equal(t, []string{second, first, second, first, second}, replayIDs)
+	for _, imageID := range replayIDs {
+		require.NoError(t, rebound.Images.CheckStored(ctx, imageID))
+	}
 	rec, err := (imageCatalog{store: reopened, scope: recovered}).LookupContent(ctx, first)
 	require.NoError(t, err)
 	require.Equal(t, original, rec)
@@ -202,12 +215,9 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	require.NoError(t, imageRoot.Remove(file))
 	_, err = bMedia.Get(ctx, first)
 	require.ErrorIs(t, err, os.ErrNotExist, "another conversation cannot use the fallback file")
-	_, err = reopened.Replay(ctx, recovered, roots, 0, id, 8, nil)
-	require.NoError(t, err)
+	require.NoError(t, rebound.Images.CheckStored(ctx, first))
 	require.NoError(t, aRoot.Remove(legacy))
-	page, err := reopened.Replay(ctx, recovered, roots, 0, id, 8, nil)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	require.Empty(t, page)
+	require.ErrorIs(t, rebound.Images.CheckStored(ctx, first), os.ErrNotExist)
 }
 
 func TestCompactionResetAndDailyCheckpoint(t *testing.T) {

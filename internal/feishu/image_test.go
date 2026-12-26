@@ -232,7 +232,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	// Restart the shared writer and replay the image in the next text turn.
 	q.close()
 	closeStore()
-	store, channels, closeStore := openTestStore(t, dir)
+	_, channels, closeStore = openTestStore(t, dir)
 	defer closeStore()
 	restarted := newBot(channels)
 	restartedInbox := newInbox(t.Context(), restarted.cfg, restarted.turn)
@@ -261,7 +261,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	require.Len(t, rows, 2)
 	require.Len(t, rows[0].ImageIDs, 1)
 	imageID := rows[0].ImageIDs[0]
-	persisted, err := store.MediaByMessage(t.Context(), resolveFixtureScope(t, store, scope), "om_first")
+	_, persisted, err := bindFeishuFixture(t, channels, scope).MediaBundle(t.Context(), "om_first", "")
 	require.NoError(t, err)
 	require.Len(t, persisted, 1)
 	assert.Equal(t, &imageID, persisted[0].ImageID)
