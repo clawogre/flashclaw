@@ -125,14 +125,14 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "prior reference", rows[0].MemoryReplyTarget)
-	assert.ErrorIs(t, fs.AddTurnInputs(ctx, key, answered, "wrong scope"), ErrNotFound)
-	assert.ErrorIs(t, tg.AddTurnInputs(ctx, conversation.Key{ChatID: 24}, answered, "wrong key"), ErrNotFound)
+	assert.ErrorIs(t, fs.AddUserInputs(ctx, key, answered, []conversation.UserInput{{Text: "wrong scope"}}), ErrNotFound)
+	assert.ErrorIs(t, tg.AddUserInputs(ctx, conversation.Key{ChatID: 24}, answered, []conversation.UserInput{{Text: "wrong key"}}), ErrNotFound)
 
 	interrupted, err := tg.BeginTurn(ctx, key, "interrupted work")
 	require.NoError(t, err)
 	_, err = tg.SaveToolRound(ctx, key, interrupted, "unrecorded tool", calls)
 	require.NoError(t, err)
-	assert.ErrorIs(t, fs.AddTurnInputs(ctx, key, interrupted, "wrong scope"), ErrNotFound)
+	assert.ErrorIs(t, fs.AddUserInputs(ctx, key, interrupted, []conversation.UserInput{{Text: "wrong scope"}}), ErrNotFound)
 	require.NoError(t, tg.SetTopicModel(ctx, key, "provider/model", "default"))
 
 	require.NoError(t, store.Close())

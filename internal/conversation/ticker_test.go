@@ -66,7 +66,7 @@ func TestTickerInputRenderingAndReplay(t *testing.T) {
 			ctx := tc.source(t.Context(), func(ctx context.Context, key Key, turnID int64, limit int) (string, error) {
 				claims++
 				assert.Equal(t, 1, limit)
-				return want, history.AddTurnInputs(ctx, key, turnID, want)
+				return want, history.appendRecordedInput(turnID, want)
 			})
 			_, err = session.Reply(ctx, "initial")
 			require.NoError(t, err)
@@ -117,7 +117,7 @@ func TestRecordedFeishuTickerInput(t *testing.T) {
 		if claims == 1 {
 			assert.Equal(t, room, gotRoom)
 			assert.Equal(t, 2, limit)
-			return want, history.AddTurnInputs(ctx, gotKey, turnID, want)
+			return want, history.appendRecordedInput(turnID, want)
 		}
 		assert.Equal(t, math.MaxInt, gotRoom)
 		assert.Equal(t, MaxPendingTickerEvents, limit)

@@ -161,7 +161,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 
 type followUpWriteErrorStore struct{ conversation.ContextStore }
 
-func (followUpWriteErrorStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+func (followUpWriteErrorStore) AddUserInputs(context.Context, conversation.Key, int64, []conversation.UserInput) error {
 	return errors.New("simulated storage write failure")
 }
 

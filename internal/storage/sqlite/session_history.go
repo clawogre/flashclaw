@@ -133,13 +133,6 @@ func (h *TextHistory) AddUserInputs(ctx context.Context, key conversation.Key, i
 	})
 }
 
-func (h *TextHistory) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
-	if err := h.check(ctx, key); err != nil {
-		return err
-	}
-	return h.store.AppendInput(ctx, h.scope, id, Input{Body: batch})
-}
-
 func (h *TextHistory) FinishTurn(ctx context.Context, key conversation.Key, id int64, answer string) error {
 	return h.finish(ctx, key, id, "answered", &answer)
 }

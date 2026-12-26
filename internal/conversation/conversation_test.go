@@ -94,7 +94,19 @@ func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64
 	return h.state.LastID, nil
 }
 
-func (h *fakeHistory) AddTurnInputs(_ context.Context, _ Key, id int64, batch string) error {
+func (h *fakeHistory) AddUserInputs(_ context.Context, _ Key, id int64, inputs []UserInput) error {
+	turn, err := h.unfinishedTurn(id)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		turn.User += "\n\n" + input.ModelText()
+		turn.ImageIDs = append(turn.ImageIDs, input.ImageIDs...)
+	}
+	return nil
+}
+
+func (h *fakeHistory) appendRecordedInput(id int64, batch string) error {
 	turn, err := h.unfinishedTurn(id)
 	if err != nil {
 		return err
@@ -124,10 +136,10 @@ func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, st
 	return errors.New("unexpected tool result")
 }
 
-func (h *fakeHistory) unfinishedTurn(id int64) (*Turn, error) {
+func (h *fakeHistory) unfinishedTurn(id int64) (*StoredTurn, error) {
 	for i := range h.turns {
 		if h.turns[i].ID == id && h.turns[i].Assistant == "" {
-			return &h.turns[i].Turn, nil
+			return &h.turns[i], nil
 		}
 	}
 	return nil, fmt.Errorf("no unfinished turn with ID %d", id)
