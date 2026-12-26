@@ -23,7 +23,7 @@ import (
 	"flashclaw/internal/tools"
 )
 
-func TestFormatTurnErrorUTF16Boundary(t *testing.T) {
+func TestPlanTurnErrorUTF16Boundary(t *testing.T) {
 	const (
 		heading           = "⚠️ FlashClaw 未完成本轮\n处理超时。"
 		diagnosticHeading = "\n\n原始错误：\n"
@@ -32,11 +32,19 @@ func TestFormatTurnErrorUTF16Boundary(t *testing.T) {
 	)
 	// U+1F9EA occupies two UTF-16 units. The fixed text above is all BMP.
 	diagnostic := strings.Repeat("a", MaxUTF16-len([]rune(heading+diagnosticHeading+metadata))-2) + "🧪"
-	format := func(diagnostic string) string {
-		return FormatTurnError("处理超时。", diagnostic, timestamp, "fixture", "deadline_exceeded", "vfixture", MaxUTF16)
+	plan := func(diagnostic string) TurnErrorNotice {
+		return PlanTurnError("处理超时。", diagnostic, timestamp, "fixture", "deadline_exceeded", "vfixture", MaxUTF16, func(text string) bool {
+			return UTF16Units(text) <= MaxUTF16
+		})
 	}
-	assert.Equal(t, heading+diagnosticHeading+diagnostic+metadata, format(diagnostic))
-	assert.Equal(t, heading+metadata, format(diagnostic+"a"))
+	inline := plan(diagnostic)
+	require.Equal(t, heading+diagnosticHeading+diagnostic+metadata, inline.Text)
+	require.Equal(t, MaxUTF16, UTF16Units(inline.Text))
+	require.Empty(t, inline.Attachment)
+	oversize := diagnostic + "a"
+	file := plan(oversize)
+	require.Equal(t, heading+metadata, file.Text)
+	require.Equal(t, oversize, file.Attachment)
 }
 
 func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {

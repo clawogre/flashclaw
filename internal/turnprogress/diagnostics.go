@@ -198,18 +198,6 @@ func (n TurnErrorNotice) AfterUpload(confirmed bool) string {
 	return n.Text + "\n\n未能确认" + label + "附件已送达。请先检查当前聊天是否收到 " + TurnErrorFilename + "。"
 }
 
-// FormatTurnError formats a copyable notice using diagnostic text selected by the
-// caller. It omits that text when the full notice would exceed maxUTF16.
-func FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version string, maxUTF16 int) string {
-	explanation := "⚠️ FlashClaw 未完成本轮\n" + detail
-	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
-	text := explanation + "\n\n原始错误：\n" + diagnostic + metadata
-	if UTF16Units(text) > maxUTF16 {
-		return explanation + metadata
-	}
-	return text
-}
-
 // LogTurnError writes the common fields and returns the RFC3339 occurrence
 // time. It uses the error only for its type and fixed Codex labels. The caller
 // must select diagnostic text appropriate for its sinks.
