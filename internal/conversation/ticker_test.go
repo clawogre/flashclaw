@@ -25,10 +25,10 @@ func TestTickerInputRenderingAndReplay(t *testing.T) {
 	for _, tc := range []struct {
 		platform string
 		render   func([]TickerEvent) string
-		source   func(context.Context, func(int) ([]TickerEvent, error)) context.Context
+		source   func(context.Context, func(context.Context, Key, int64, int) (string, error)) context.Context
 	}{
-		{"Telegram", TickerInput, WithTickerSource},
-		{"Feishu", FeishuTickerInput, WithFeishuTickerSource},
+		{"Telegram", TickerInput, WithRecordedTickerSource},
+		{"Feishu", FeishuTickerInput, WithRecordedFeishuTickerSource},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
 			suffix := ", not a " + tc.platform + " user message or new authorization).\n" +
@@ -47,7 +47,7 @@ func TestTickerInputRenderingAndReplay(t *testing.T) {
 			require.NoError(t, err)
 			assert.LessOrEqual(t, len(wire), tickerEnvelopeWireBytes+2*maxTickerEventWireBytes)
 
-			const room = 512 + 1600
+			const room = tickerEnvelopeWireBytes + maxTickerEventWireBytes
 			history := &fakeHistory{}
 			var requests [][]Message
 			var liveInput string
@@ -63,10 +63,10 @@ func TestTickerInputRenderingAndReplay(t *testing.T) {
 				return "answer", err
 			}), history, Key{})
 			claims := 0
-			ctx := tc.source(t.Context(), func(limit int) ([]TickerEvent, error) {
+			ctx := tc.source(t.Context(), func(ctx context.Context, key Key, turnID int64, limit int) (string, error) {
 				claims++
 				assert.Equal(t, 1, limit)
-				return []TickerEvent{event}, nil
+				return want, history.AddTurnInputs(ctx, key, turnID, want)
 			})
 			_, err = session.Reply(ctx, "initial")
 			require.NoError(t, err)
