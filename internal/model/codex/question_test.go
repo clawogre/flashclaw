@@ -102,9 +102,9 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 			stub := &countTool{}
 			m.tools = stub
 			ctx := t.Context()
-			ctx = conversation.WithFinalReplyFilter(ctx, func(text string) string {
+			ctx = conversation.WithFinalReplyPartsFilter(ctx, func(prefix, text string) string {
 				t.Error("terminal question entered the final reply filter")
-				return text
+				return prefix + text
 			})
 			staged := 0
 			if !tc.unavailable {
