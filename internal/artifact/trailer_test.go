@@ -53,7 +53,7 @@ func TestTrailerAfterListFence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := tc.body + tc.separator + marker
-			body, files, invalid := Trailer(reply, 1)
+			body, files, invalid := Trailer(reply)
 			assert.Equal(t, tc.invalid, invalid)
 			switch {
 			case tc.accepted:
@@ -70,18 +70,13 @@ func TestTrailerAfterListFence(t *testing.T) {
 	}
 }
 
-func TestTrailerAfterNumberedListFenceRespectsFileLimit(t *testing.T) {
+func TestTrailerAfterNumberedListFenceKeepsBothFiles(t *testing.T) {
 	const body = "1. Prepare\n2. ```go\n   handlers[i](ctx)\n   ```"
 	const first = Marker + ` {"kind":"document","path":"work/report.pdf"} -->`
 	const second = Marker + ` {"kind":"document","path":"work/appendix.pdf"} -->`
 	reply := body + "\n\n" + first + "\n" + second
 
-	text, files, invalid := Trailer(reply, 1)
-	assert.True(t, invalid)
-	assert.Equal(t, body, text)
-	assert.Empty(t, files)
-
-	text, files, invalid = Trailer(reply, 0)
+	text, files, invalid := Trailer(reply)
 	assert.False(t, invalid)
 	assert.Equal(t, body, text)
 	assert.Equal(t, []Directive{

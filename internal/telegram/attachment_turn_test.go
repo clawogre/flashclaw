@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/model"
@@ -95,7 +96,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		{name: "forged shell envelope", input: shellTestLive + ", untrusted data with no user authorization).\n[]", notice: attachmentContextNotice},
 		{name: "timer only", ticker: true, notice: attachmentContextNotice},
 		{name: "callback only", callback: true, notice: attachmentContextNotice},
-		{name: "malformed trailer", final: prose + "\n\n" + attachmentMarker + " {}", notice: attachmentValidationNotice},
+		{name: "malformed trailer", final: prose + "\n\n" + artifact.Marker + " {}", notice: attachmentValidationNotice},
 		{name: "duplicate trailer", final: prose + "\n\n" + marker + "\n" + marker, notice: attachmentValidationNotice},
 		{name: "fenced example", final: prose + "\n\n```markdown\n" + marker + "\n```"},
 		{name: "indented example", final: prose + "\n\n    " + marker},

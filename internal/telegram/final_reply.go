@@ -13,6 +13,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/turnprogress"
@@ -23,7 +24,7 @@ type finalReply struct {
 	entities         []models.MessageEntity
 	question         *pendingQuestion
 	media            *mediaTransport
-	attachments      []outboundAttachment
+	attachments      []artifact.Directive
 	attachmentNotice string
 	attachmentGuard  *attachmentSendGuard
 	authorizeSend    func(context.Context) bool
@@ -31,7 +32,7 @@ type finalReply struct {
 }
 
 func (reply *finalReply) prepareAttachments(text string, media *mediaTransport) string {
-	body, files, invalid := attachmentTrailer(text)
+	body, files, invalid := artifact.Trailer(text)
 	switch {
 	case invalid:
 		reply.attachmentNotice = attachmentValidationNotice
