@@ -225,7 +225,7 @@ type rejectingFollowUpStore struct {
 	reject func() error
 }
 
-func (s rejectingFollowUpStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+func (s rejectingFollowUpStore) AddUserInputs(context.Context, conversation.Key, int64, []conversation.UserInput) error {
 	return s.reject()
 }
 

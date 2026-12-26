@@ -2,8 +2,6 @@ package conversation
 
 import (
 	"context"
-	"errors"
-	"strings"
 
 	"flashclaw/internal/tracing"
 )
@@ -101,23 +99,7 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 			return nil, err
 		}
 		done := observeTurnPersistence(ctx)
-		if store, ok := s.store.(interface {
-			AddUserInputs(context.Context, Key, int64, []UserInput) error
-		}); ok {
-			err = store.AddUserInputs(ctx, s.key, *id, inputs)
-		} else {
-			var texts []string
-			for _, input := range inputs {
-				if len(input.ImageIDs) != 0 {
-					err = errors.New("history does not support image inputs")
-					break
-				}
-				texts = append(texts, input.ModelText())
-			}
-			if err == nil {
-				err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(texts, "\n\n"))
-			}
-		}
+		err = s.store.AddUserInputs(ctx, s.key, *id, inputs)
 		done()
 		if err != nil {
 			tracing.Persistence(ctx, "history.add_inputs", "failed")

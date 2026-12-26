@@ -384,7 +384,7 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, history.SaveToolResult(ctx, key, turn, round, 0, "result text"))
 			literal := "image://" + id + " stays text"
-			require.NoError(t, history.AddTurnInputs(ctx, key, turn, literal))
+			require.NoError(t, history.AddUserInputs(ctx, key, turn, []conversation.UserInput{{Text: literal}}))
 			require.NoError(t, history.FinishTurn(ctx, key, turn, "Album answer"))
 			_, rows := loadContextTestTurns(t, history, key)
 			require.Len(t, rows, 1, "stored captionless turns")

@@ -49,7 +49,7 @@ func (h *summaryTurnHistory) BeginTurn(ctx context.Context, key conversation.Key
 	return h.lastID, nil
 }
 
-func (h *summaryTurnHistory) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
+func (h *summaryTurnHistory) AddUserInputs(ctx context.Context, key conversation.Key, id int64, batch []conversation.UserInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -60,7 +60,10 @@ func (h *summaryTurnHistory) AddTurnInputs(ctx context.Context, key conversation
 	if !ok {
 		return fmt.Errorf("add inputs to test turn %d in %+v: no pending turn", id, key)
 	}
-	h.pending[scope] = input + "\n\n" + batch
+	for _, more := range batch {
+		input += "\n\n" + more.ModelText()
+	}
+	h.pending[scope] = input
 	return nil
 }
 
@@ -100,8 +103,8 @@ func TestSummaryTurnHistoryScopesConcurrentTurns(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			assert.Error(t, history.AddTurnInputs(ctx, keys[1-i], id, "wrong topic"), "appended to turn %d from another topic", id)
-			assert.NoError(t, history.AddTurnInputs(ctx, key, id, fmt.Sprintf("supplement %d", i)))
+			assert.Error(t, history.AddUserInputs(ctx, keys[1-i], id, []conversation.UserInput{{Text: "wrong topic"}}), "appended to turn %d from another topic", id)
+			assert.NoError(t, history.AddUserInputs(ctx, key, id, []conversation.UserInput{{Text: fmt.Sprintf("supplement %d", i)}}))
 			assert.NoError(t, history.FinishTurn(ctx, key, id, fmt.Sprintf("reply %d", i)))
 		})
 	}
