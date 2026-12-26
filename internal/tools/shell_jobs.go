@@ -157,7 +157,7 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: func(hasBase bool) bool {
 		return hasBase || (standalone != nil && standalone())
 	}, execute: func(ctx context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+		return TurnResult{Output: invoke(ctx, args, func(a ShellArgs) (any, error) {
 			return m.execute(ctx, scope, func() bool { return true }, a)
 		})}
 	}})
@@ -183,7 +183,7 @@ func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conver
 	def := execShellDefinition
 	def.Description = execShellBaseDescription + " Report the ID and use query_shell to check the job in this Feishu session."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+		return TurnResult{Output: invoke(ctx, args, func(a ShellArgs) (any, error) {
 			if !authorized() {
 				return nil, m.executionUnavailable()
 			}
@@ -268,7 +268,10 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 		type input struct {
 			ID string `json:"id"`
 		}
-		return TurnResult{Output: invoke(args, func(a input) (any, error) {
+		return TurnResult{Output: invoke(ctx, args, func(a input) (any, error) {
+			if !generatedid.ValidJob(a.ID) {
+				reportInvalidArguments(ctx)
+			}
 			servicelog.Debug(ctx, "shell job query started", zap.String("job_id", a.ID))
 			job, err := read(ctx, a.ID)
 			servicelog.Debug(ctx, "shell job query finished", shellJobFields(a.ID, job, err)...)

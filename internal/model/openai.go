@@ -287,7 +287,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
 			if enabled {
-				calls, err = choice.toolCalls()
+				calls, err = choice.toolCallsReporting(func(name, args string) {
+					tools.ReportInvalidToolCall(ctx, name, args)
+				})
 				if err != nil {
 					return err
 				}
@@ -300,9 +302,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 						calls[i].ID = call.ID
 					}
 					if used[call.ID] || !call.valid(allowed) {
+						tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
 						return errInvalidOpenAIToolCall
 					}
 					used[call.ID] = true
+				}
+			} else if !conversation.IsIncognito(ctx) && choice.Message.Role == "assistant" {
+				// Preserve the text-only protocol: observe unexpected calls
+				// without accepting them, executing them, or failing a reply.
+				if unexpected, parseErr := choice.toolCalls(); parseErr == nil && len(unexpected) != 0 {
+					tools.ReportInvalidToolCall(ctx, unexpected[0].Function.Name, unexpected[0].Function.Arguments)
 				}
 			}
 			if len(calls) == 0 && strings.TrimSpace(choice.Message.Content) == "" {
@@ -502,15 +511,32 @@ func (c openAIToolCall) valid(allowed map[string]bool) bool {
 }
 
 func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
+	return c.toolCallsReporting(nil)
+}
+
+func (c openAIChoice) toolCallsReporting(reject func(string, string)) ([]openAIToolCall, error) {
 	var calls []openAIToolCall
 	var finish string
 	if len(c.FinishReason) > 0 && json.Unmarshal(c.FinishReason, &finish) != nil {
 		return nil, errInvalidOpenAIToolCall
 	}
 	if finish == "function_call" || (len(c.Message.LegacyFunctionCall) > 0 && string(c.Message.LegacyFunctionCall) != "null") {
+		if reject != nil && finish == "function_call" && c.Message.Role == "assistant" &&
+			(len(c.Message.ToolCalls) == 0 || string(c.Message.ToolCalls) == "null") {
+			var legacy struct {
+				Name      string  `json:"name"`
+				Arguments *string `json:"arguments"`
+			}
+			if jsonv2.Unmarshal(c.Message.LegacyFunctionCall, &legacy) == nil && strings.TrimSpace(legacy.Name) != "" && legacy.Arguments != nil {
+				reject(legacy.Name, *legacy.Arguments)
+			}
+		}
 		return nil, errInvalidOpenAIToolCall
 	}
 	if len(c.Message.ToolCalls) > 0 && json.Unmarshal(c.Message.ToolCalls, &calls) != nil {
+		if reject != nil && c.Message.Role == "assistant" && (finish == "" || finish == "tool_calls" || finish == "stop") {
+			reportMalformedOpenAIToolCall(c.Message.ToolCalls, reject)
+		}
 		return nil, errInvalidOpenAIToolCall
 	}
 	if len(calls) == 0 {
@@ -522,6 +548,35 @@ func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
 		return nil, errInvalidOpenAIToolCall
 	}
 	return calls, nil
+}
+
+// Inspect the first item that fails decoding, for display only. Do not use
+// partially decoded calls for dispatch or guess a name from ambiguous JSON.
+func reportMalformedOpenAIToolCall(batch json.RawMessage, reject func(string, string)) {
+	var items []json.RawMessage
+	if jsonv2.Unmarshal(batch, &items) != nil {
+		return
+	}
+	for _, item := range items {
+		var call openAIToolCall
+		if json.Unmarshal(item, &call) == nil {
+			continue
+		}
+		var fields struct {
+			Function struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			} `json:"function"`
+		}
+		if jsonv2.Unmarshal(item, &fields) == nil && strings.TrimSpace(fields.Function.Name) != "" {
+			args := string(fields.Function.Arguments)
+			if strings.HasPrefix(args, `"`) {
+				_ = json.Unmarshal(fields.Function.Arguments, &args)
+			}
+			reject(fields.Function.Name, args)
+		}
+		return
+	}
 }
 
 func (r *openAIRequest) setImages(index int, text string, urls []vision.ModelImage, labels ...string) {

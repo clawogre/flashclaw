@@ -21,10 +21,13 @@ type MemoryReader interface {
 func (r *Registry) WithMemoryReader(reader MemoryReader) *Registry { r.memory = reader; return r }
 
 func (r *Registry) readMemory(ctx context.Context, args string) string {
-	return invoke(args, func(a struct {
+	return invoke(ctx, args, func(a struct {
 		URIs []string `json:"uris"`
 	}) (any, error) {
-		if r.memory == nil || len(a.URIs) == 0 {
+		if len(a.URIs) == 0 {
+			return nil, invalidArgumentsError("read_memory requires a configured reader and at least one URI")
+		}
+		if r.memory == nil {
 			return nil, errors.New("read_memory requires a configured reader and at least one URI")
 		}
 		type item struct {
@@ -36,11 +39,13 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 		reads := make([]func() (string, error), len(a.URIs))
 		const maxPreviewBytes = 1024
 		var preview strings.Builder
+		invalidURI := false
 		for i, uri := range a.URIs {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			out[i].URI = uri
+			invalidURI = invalidURI || !strings.HasPrefix(uri, "viking://")
 			dir, read, err := r.memory.PrepareRead(ctx, uri)
 			if err != nil {
 				out[i].Error = err.Error()
@@ -56,6 +61,9 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 					preview.WriteString(",…")
 				}
 			}
+		}
+		if invalidURI {
+			reportInvalidArguments(ctx)
 		}
 		reportActivity(ctx, readMemoryDefinition.Name, preview.String())
 		for i, read := range reads {
@@ -77,10 +85,13 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 }
 
 func (r *Registry) searchMemory(ctx context.Context, args string) string {
-	return invoke(args, func(a struct {
+	return invoke(ctx, args, func(a struct {
 		Query string `json:"query"`
 	}) (any, error) {
-		if r.memory == nil || strings.TrimSpace(a.Query) == "" {
+		if strings.TrimSpace(a.Query) == "" {
+			return nil, invalidArgumentsError("search_memory requires a configured reader and a nonblank query")
+		}
+		if r.memory == nil {
 			return nil, errors.New("search_memory requires a configured reader and a nonblank query")
 		}
 		reportActivity(ctx, searchMemoryDefinition.Name, activityPreview(strings.Join(strings.Fields(a.Query), " ")))

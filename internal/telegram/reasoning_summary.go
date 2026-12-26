@@ -32,6 +32,7 @@ type progressSegment struct {
 	reportPublicSummary    func(string, servicelog.PublicSummary)
 	reportToolRoundText    func(string)
 	reportActivity         func(string, string)
+	reportInvalidTool      func(string, string)
 	reportSilentCompletion func(string)
 	reportCompaction       func(conversation.CompactionProgress)
 	finish                 func() summaryDelivery
@@ -43,6 +44,7 @@ func (p *progressSegment) observe(ctx context.Context) context.Context {
 	observed := turnprogress.Observe(ctx, nil,
 		func(text string) { p.reportToolRoundText(text) },
 		func(name, detail string) { p.reportActivity(name, detail) },
+		func(name, args string) { p.reportInvalidTool(name, args) },
 		p.reportCompaction,
 	)
 	return conversation.WithPublicSummarySink(observed, func(text string, ref servicelog.PublicSummary) { p.reportPublicSummary(text, ref) })
@@ -200,7 +202,11 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		reportPublicSummary: reportPublicSummary,
 		reportToolRoundText: reportToolRoundText,
 		reportActivity:      reportActivity,
-		reportCompaction:    reportCompaction,
+		reportInvalidTool: func(name, args string) {
+			telemetry.receive(true)
+			queueLine(progressLine{text: turnprogress.InvalidToolCallLine(name, args), invalidTool: true})
+		},
+		reportCompaction: reportCompaction,
 		reportSilentCompletion: func(reason string) {
 			select {
 			case <-workerCtx.Done():
@@ -271,6 +277,8 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				event.Name = turnprogress.SingleLine(event.Name)
 				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
 				style = progressLiteral
+			case line.invalidTool:
+				style = progressInvalidTool
 			case line.literal:
 				style = progressLiteral
 			case line.summary:
@@ -563,6 +571,8 @@ func (p *progressMessage) snapshot(version uint64) acknowledgedProgress {
 			for offset := range count {
 				snapshot.formatting.Literal = append(snapshot.formatting.Literal, line+offset)
 			}
+		case progressInvalidTool:
+			snapshot.formatting.InvalidTool = append(snapshot.formatting.InvalidTool, line)
 		case progressSummary:
 			for offset := range count {
 				snapshot.formatting.Summary = append(snapshot.formatting.Summary, line+offset)

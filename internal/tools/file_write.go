@@ -39,23 +39,23 @@ func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 		return nil, fmt.Errorf("validate write position: %w", err)
 	}
 	if a.Content == nil {
-		return nil, errors.New("content is required")
+		return nil, invalidArgumentsError("content is required")
 	}
 	if len(*a.Content) > maxFileBytes {
-		return nil, errors.New("content exceeds the 1 MiB byte limit")
+		return nil, invalidArgumentsError("content exceeds the 1 MiB byte limit")
 	}
 	if err := checkText(*a.Content); err != nil {
 		return nil, fmt.Errorf("invalid content: %w", err)
 	}
 	switch {
 	case a.Create && (a.Overwrite || pos.present() || a.ExpectedVersion != nil):
-		return nil, errors.New("create cannot be combined with overwrite, a starting position or expected_version")
+		return nil, invalidArgumentsError("create cannot be combined with overwrite, a starting position or expected_version")
 	case a.Overwrite && pos.present():
-		return nil, errors.New("overwrite cannot be combined with a starting position")
+		return nil, invalidArgumentsError("overwrite cannot be combined with a starting position")
 	case !a.Create && !a.Overwrite && !pos.present():
-		return nil, errors.New("choose a starting position, create=true or overwrite=true")
+		return nil, invalidArgumentsError("choose a starting position, create=true or overwrite=true")
 	case !a.Create && (a.ExpectedVersion == nil || !validVersionToken(*a.ExpectedVersion)):
-		return nil, errors.New("expected_version must be exactly eight lowercase hexadecimal characters")
+		return nil, invalidArgumentsError("expected_version must be exactly eight lowercase hexadecimal characters")
 	}
 
 	target, err := resolveWriteTarget(path, a.Create)

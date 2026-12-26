@@ -20,10 +20,10 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
 				queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 				input := "Ordinary request"
-				method, messageID, prefix := "sendRichMessage", "", ""
+				prefix := ""
 				if existingProgress {
 					input = "foreground request"
-					method, messageID, prefix = "editMessageText", "101", "💭 working\n"
+					prefix = "💭 working\n"
 				}
 				queue.enqueue(incoming{messageID: 1, text: input})
 				req := waitTicker(t, ctx, requests)
@@ -43,10 +43,10 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					if result := shellFixtureToolResult(t, req, id); !strings.Contains(result, `"error":`) {
 						t.Fatalf("do_nothing(%s) = %s", args, result)
 					}
-					select {
-					case out := <-outputs:
-						t.Fatalf("invalid call produced progress or a final reply: %+v", out)
-					default:
+					line := "❌ do_nothing `" + args + "`"
+					prefix += line + "\n"
+					if i == 0 && !existingProgress {
+						checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", line, "")
 					}
 				}
 				const args = `{"reason":"**Already done**\r\n<ready>\u2028No action"}`
@@ -55,7 +55,17 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					{"done", "do_nothing", args},
 					{"after", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 				}}
-				checkTickerProgress(t, waitTicker(t, ctx, outputs), method, prefix+"💤 **Already done** <ready> No action", messageID)
+				want := prefix + "💤 **Already done** <ready> No action"
+				for {
+					out := waitTicker(t, ctx, outputs)
+					require.False(t, isRichReply(out), "silent turn must not send a final reply")
+					got := progressTextWithoutTimestamps(t, testProgressText(t, out.form))
+					if got == want {
+						checkTickerDisplayText(t, out, "editMessageText", got, want, "101")
+						break
+					}
+					require.True(t, strings.HasPrefix(prefix, got+"\n"), "unexpected intermediate display %q", got)
+				}
 				rows, err := lane.database.History(ctx, lane.scope, 0, 1<<63-1, 2)
 				require.NoError(t, err)
 				require.Len(t, rows, 1)

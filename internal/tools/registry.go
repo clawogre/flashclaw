@@ -98,9 +98,9 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 	case readFileDefinition.Name, writeFileDefinition.Name:
 		return r.executeFile(ctx, name, args, true)
 	case execShellDefinition.Name:
-		return invoke(args, func(a ShellArgs) (any, error) { return runShell(ctx, r.workspace, a) })
+		return invoke(ctx, args, func(a ShellArgs) (any, error) { return runShell(ctx, r.workspace, a) })
 	case loadSkillDefinition.Name:
-		return invoke(args, func(a LoadSkillArgs) (any, error) {
+		return invoke(ctx, args, func(a LoadSkillArgs) (any, error) {
 			if validSkillName(a.Name) {
 				reportActivity(ctx, name, a.Name)
 			}
@@ -111,21 +111,26 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 	}
 }
 
-func invoke[T any](args string, run func(T) (any, error)) string {
+func invoke[T any](ctx context.Context, args string, run func(T) (any, error)) string {
 	badArgs := errors.New("invalid tool arguments; use one JSON object matching the tool schema")
 	if len(args) > 1<<20 {
+		reportInvalidArguments(ctx)
 		return resultJSON(nil, errors.New("tool arguments exceed 1 MiB"))
 	}
 	if !strings.HasPrefix(strings.TrimSpace(args), "{") {
+		reportInvalidArguments(ctx)
 		return resultJSON(nil, badArgs)
 	}
 	var input T
 	dec := json.NewDecoder(strings.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF {
+		reportInvalidArguments(ctx)
 		return resultJSON(nil, badArgs)
 	}
-	return resultJSON(run(input))
+	value, err := run(input)
+	observeArgumentError(ctx, err)
+	return resultJSON(value, err)
 }
 
 func resultJSON(value any, err error) string {

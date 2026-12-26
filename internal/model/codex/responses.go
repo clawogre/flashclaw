@@ -418,21 +418,31 @@ func codexHistoryCalls(calls []responseItem) []conversation.ToolCall {
 	return history
 }
 
+type invalidResponseToolCall struct {
+	call  responseItem
+	cause protocolReason
+}
+
+func (e *invalidResponseToolCall) Error() string { return e.cause.Error() }
+
 func validateCalls(calls []responseItem, known, seen map[string]bool) error {
+	reject := func(call responseItem, cause protocolReason) error {
+		return &invalidResponseToolCall{call, cause}
+	}
 	if len(calls) != 0 && len(known) == 0 {
-		return toolCallsDisabled
+		return reject(calls[0], toolCallsDisabled)
 	}
 	for _, call := range calls {
 		if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || strings.TrimSpace(call.Name) == "" ||
 			call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
 			!json.Valid([]byte(*call.Arguments)) || (call.Status != "" && call.Status != "completed") {
-			return toolCallInvalid
+			return reject(call, toolCallInvalid)
 		}
 		if seen[call.CallID] {
-			return toolCallDuplicate
+			return reject(call, toolCallDuplicate)
 		}
 		if !known[call.Name] {
-			return toolUnavailable
+			return reject(call, toolUnavailable)
 		}
 		seen[call.CallID] = true
 	}
@@ -586,7 +596,16 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if err := dispatch.Err(); err != nil {
 		return completion{}, err
 	}
-	return result, validate(result)
+	err = validate(result)
+	if bad, ok := errors.AsType[*invalidResponseToolCall](err); ok {
+		var args string
+		if bad.call.Arguments != nil {
+			args = *bad.call.Arguments
+		}
+		tools.ReportInvalidToolCall(ctx, bad.call.Name, args)
+		err = bad.cause
+	}
+	return result, err
 }
 
 func (m *Model) postOAuth(ctx context.Context, body []byte, routing *turnRouting, cred credentials) (*http.Response, error) {

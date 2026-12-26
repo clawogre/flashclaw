@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -91,6 +92,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 				foreign = append(foreign, seed(conversation.ShellJobScope{Key: otherKey}, false).ID)
 			}
 
+			badID := generatedid.New(generatedid.Turn)
 			var requests, replies int
 			var progress string
 			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
@@ -125,7 +127,8 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					secondJSON, err := json.Marshal(second)
 					require.NoError(t, err)
 					assert.JSONEq(t, string(secondJSON), query(modelCtx, second.ID))
-					assert.JSONEq(t, missing, query(modelCtx, generatedid.New(generatedid.Turn)))
+					assert.JSONEq(t, missing, query(modelCtx, badID))
+					assert.JSONEq(t, missing, bound.Execute(modelCtx, "query_shell", `{}`).Output)
 					assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query(modelCtx, running.ID))
 					for _, id := range foreign {
 						assert.JSONEq(t, missing, query(modelCtx, id))
@@ -158,7 +161,13 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.Equal(t, 1, replies)
 			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobProgressName(finished.Name)+"」")
 			assert.NotContains(t, progress, finished.Stdout)
-			assert.NotContains(t, progress, finished.ID)
+			assert.Contains(t, progress, "❌ exec\\_shell `{}`")
+			badQuery := fmt.Sprintf("❌ query\\_shell `"+`{"id":%q,"scope":{}}`+"`", finished.ID)
+			assert.Contains(t, progress, badQuery)
+			assert.Contains(t, progress, fmt.Sprintf("❌ query\\_shell `"+`{"id":%q}`+"`", badID))
+			assert.Contains(t, progress, "❌ query\\_shell `{}`")
+			assert.Equal(t, 3, strings.Count(progress, "❌ query\\_shell "), "valid IDs must not be marked invalid even when unavailable")
+			assert.NotContains(t, strings.ReplaceAll(progress, badQuery, ""), finished.ID)
 
 			for _, job := range []conversation.ShellJob{finished, running} {
 				got, err := jobs.ReadShellJob(ctx, jobScope, job.ID)

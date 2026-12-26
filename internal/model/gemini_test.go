@@ -29,6 +29,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
 )
@@ -328,8 +329,18 @@ func TestGeminiRejectsUnsafeToolBatches(t *testing.T) {
 			require.NoError(t, err)
 			tool := &openAIToolStub{}
 			p.tools = tool
-			_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
-			require.Error(t, err)
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
+				reports = append(reports, [2]string{name, args})
+			})
+			_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+			if tc.finish == "STOP" {
+				require.ErrorIs(t, err, errInvalidOpenAIToolCall)
+				assert.Equal(t, [][2]string{{name, `{}`}}, reports)
+			} else {
+				require.ErrorIs(t, err, errGeminiStream)
+				assert.Empty(t, reports)
+			}
 			assert.Empty(t, tool.calls)
 		})
 	}

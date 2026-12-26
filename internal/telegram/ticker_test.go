@@ -59,7 +59,7 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 				id, interval, lifetime, want string
 			}{
 				{"short-create", "29s", "1h", "interval must be 30s–30d"},
-				{"create", "3m", "1h", `"interval_minutes":3`},
+				{"create", "30s", "1h", `"interval_seconds":30`},
 				{"update", "4m", "1h", `"interval_minutes":4`},
 				{"short-update", "29s", "1h", "interval must be 30s–30d"},
 				{"short-lifetime", "3m", "2m", "duration at least as long as the interval"},
@@ -90,9 +90,10 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 			second.reply <- tickerTestResponse{text: "timer updated"}
 			progress := tickerProgressBeforeReply(t, ctx, outputs, "timer updated")
 			const attempt = "▶️ 启动定时器 report"
-			require.Equal(t, "💭 working\n"+strings.Join([]string{
-				attempt, attempt, attempt, attempt, attempt,
-				"⏹️ 终止定时器 missing",
+			rejectedLine := func(call tickerTestCall) string { return "❌ manage_ticker `" + call.args + "`" }
+			require.Equal(t, strings.Join([]string{
+				"💭 working", attempt, rejectedLine(calls[0]), attempt, attempt, attempt, rejectedLine(calls[3]),
+				attempt, rejectedLine(calls[4]), "⏹️ 终止定时器 missing", rejectedLine(calls[6]),
 			}, "\n"), progress)
 			checkTickerFirstFire(t, lane, 4, "update")
 		})

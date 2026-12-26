@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"flashclaw/internal/conversation"
@@ -24,10 +25,11 @@ const (
 )
 
 // Observe connects the shared public events to the current turn's progress.
-func Observe(ctx context.Context, summary, roundText func(string), activity func(string, string), compaction func(conversation.CompactionProgress)) context.Context {
+func Observe(ctx context.Context, summary, roundText func(string), activity, invalidTool func(string, string), compaction func(conversation.CompactionProgress)) context.Context {
 	ctx = conversation.WithReasoningSummarySink(ctx, summary)
 	ctx = conversation.WithToolRoundTextSink(ctx, roundText)
 	ctx = tools.WithActivitySink(ctx, activity)
+	ctx = tools.WithInvalidToolCallSink(ctx, invalidTool)
 	return conversation.WithCompactionObserver(ctx, compaction)
 }
 
@@ -119,6 +121,57 @@ func ShellCompletionLine(event conversation.ShellCompletion) string {
 		return ""
 	}
 	return "🏁 任务结束：「" + conversation.ShellJobProgressName(event.Name) + "」"
+}
+
+// InvalidToolCallLine formats a model-supplied name and diagnostic argument
+// preview as safe Markdown. Neither field can start a new progress line.
+func InvalidToolCallLine(name, args string) string {
+	preview := func(text string, limit int) string {
+		text = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+				return unicode.ReplacementChar
+			}
+			return r
+		}, LimitLine("", text, limit)))
+		return text
+	}
+	name, args = preview(name, 100), preview(args, 600)
+	if name == "" {
+		name = "（无函数名）"
+	}
+	// Escape all ASCII punctuation that can introduce Markdown or Feishu
+	// markup. The name is not part of the argument code span.
+	var label strings.Builder
+	for _, r := range name {
+		if unicode.IsPunct(r) && r < 128 || strings.ContainsRune("<>+=$|~^`", r) {
+			label.WriteByte('\\')
+		}
+		label.WriteRune(r)
+	}
+	if args == "" {
+		args = "（无参数）"
+	}
+	// JSON-style escapes also prevent Feishu card extensions and mention
+	// tags from being interpreted inside the code span.
+	args = LimitLine("", strings.NewReplacer("<", `\u003c`, ">", `\u003e`, "&", `\u0026`).Replace(args), 800)
+	longest, run := 0, 0
+	for _, r := range args {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	// Reserve space at both ends to avoid merging a delimiter with content.
+	if strings.HasPrefix(args, "`") || strings.HasSuffix(args, "`") {
+		args = " " + args + " "
+	}
+	return "❌ " + label.String() + " " + fence + args + fence
 }
 
 // Tool activity details are already bounded display labels, not tool payloads.

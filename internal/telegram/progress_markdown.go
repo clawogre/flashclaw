@@ -26,12 +26,13 @@ var (
 )
 
 type progressFormatting struct {
-	Literal []int `json:"literal,omitempty"`
-	Summary []int `json:"summary,omitempty"`
+	Literal     []int `json:"literal,omitempty"`
+	Summary     []int `json:"summary,omitempty"`
+	InvalidTool []int `json:"invalid_tool,omitempty"`
 }
 
 func richProgress(text string, formatting progressFormatting) models.InputRichMessage {
-	literalLines, summaryLines := formatting.Literal, formatting.Summary
+	literalLines, summaryLines, invalidLines := formatting.Literal, formatting.Summary, formatting.InvalidTool
 	var markdown strings.Builder
 	for i, line := range strings.Split(text, "\n") {
 		if i > 0 {
@@ -56,7 +57,10 @@ func richProgress(text string, formatting progressFormatting) models.InputRichMe
 			markdown.WriteByte(line[pos])
 			line = line[pos+1:]
 		}
-		if len(literalLines) != 0 && literalLines[0] == i {
+		if len(invalidLines) != 0 && invalidLines[0] == i {
+			invalidLines = invalidLines[1:]
+			markdown.WriteString(line) // already escaped by InvalidToolCallLine
+		} else if len(literalLines) != 0 && literalLines[0] == i {
 			literalLines = literalLines[1:]
 			for _, r := range line {
 				if strings.ContainsRune("\\[]<>&|$`*_~=", r) {

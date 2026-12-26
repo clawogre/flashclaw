@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/inboundfiles"
@@ -15,12 +14,12 @@ func WithAttachmentQuery(ctx context.Context, scope *inboundfiles.Scope) context
 	if scope == nil {
 		return ctx
 	}
-	return withTurnTool(ctx, turnTool{def: queryAttachment, execute: func(_ context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(in struct {
+	return withTurnTool(ctx, turnTool{def: queryAttachment, execute: func(ctx context.Context, args string) TurnResult {
+		return TurnResult{Output: invoke(ctx, args, func(in struct {
 			ID string `json:"id"`
 		}) (any, error) {
 			if !generatedid.Valid(generatedid.Attachment, in.ID) {
-				return nil, errors.New("invalid attachment ID")
+				return nil, invalidArgumentsError("invalid attachment ID")
 			}
 			return scope.Query(in.ID)
 		})}

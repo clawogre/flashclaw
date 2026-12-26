@@ -35,6 +35,7 @@ func (i *RetrievedImage) Label() string { return conversation.ImageToolLabel(i.I
 func retrieveImage(ctx context.Context, store vision.Storage, args string) TurnResult {
 	id, err := conversation.ParseImageToolArguments(args)
 	if err != nil {
+		reportInvalidArguments(ctx)
 		return TurnResult{Output: resultJSON(nil, err)}
 	}
 	reportActivity(ctx, getImage.Name, id)

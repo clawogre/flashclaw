@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,12 +61,12 @@ func runShell(ctx context.Context, workspace string, a ShellArgs) (any, error) {
 
 func (a ShellArgs) activityDescription() (string, error) {
 	if strings.TrimSpace(a.Command) == "" {
-		return "", errors.New("command is required")
+		return "", invalidArgumentsError("command is required")
 	}
 	description := strings.TrimSpace(a.Description)
 	if description == "" || utf8.RuneCountInString(description) > maxShellDescriptionChars ||
 		!utf8.ValidString(a.Description) || strings.ContainsFunc(a.Description, invalidActivityRune) {
-		return "", errors.New("description must be one nonblank line of at most 80 characters without control characters")
+		return "", invalidArgumentsError("description must be one nonblank line of at most 80 characters without control characters")
 	}
 	return description, nil
 }

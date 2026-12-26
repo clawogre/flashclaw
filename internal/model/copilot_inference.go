@@ -18,6 +18,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
 
@@ -289,14 +290,35 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	calls, err := choice.toolCalls()
-	if err != nil || (len(calls) != 0 && !strict) {
+	if err != nil {
 		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	for _, call := range calls {
-		if strings.Contains(call.ID, c.token) || strings.Contains(call.Function.Name, c.token) ||
-			unsafeCopilotArguments(json.RawMessage(call.Function.Arguments), c.token) {
+		if operation == "model.complete" && (!strings.HasPrefix(strings.TrimSpace(call.Function.Arguments), "{") || !json.Valid([]byte(call.Function.Arguments))) {
+			tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
 			return openAIChoice{}, errInvalidOpenAIToolCall
 		}
+		if strings.Contains(call.ID, c.token) || strings.Contains(call.Function.Name, c.token) {
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
+		// The embedded argument document must pass strict validation before
+		// dispatch, even when its enclosing event was valid JSON.
+		var args any
+		if jsonv2.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
+			if operation == "model.complete" {
+				tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
+			}
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
+		if copilotValueContains(args, c.token, false) {
+			return openAIChoice{}, errInvalidOpenAIToolCall
+		}
+	}
+	if len(calls) != 0 && !strict {
+		if operation == "model.complete" && !conversation.IsIncognito(ctx) {
+			tools.ReportInvalidToolCall(ctx, calls[0].Function.Name, calls[0].Function.Arguments)
+		}
+		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	if strings.Contains(choice.Message.Content, c.token) {
 		return openAIChoice{}, errCopilotStream
@@ -311,16 +333,6 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		}
 	}
 	return choice, nil
-}
-
-// Tool arguments are an embedded JSON document. Validate them independently of
-// the enclosing event before any call can reach the shared tool loop.
-func unsafeCopilotArguments(raw json.RawMessage, token string) bool {
-	var value any
-	if jsonv2.Unmarshal(raw, &value) != nil {
-		return true
-	}
-	return copilotValueContains(value, token, false)
 }
 
 func copilotValueContains(value any, token string, rejectEscapes bool) bool {

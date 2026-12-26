@@ -190,14 +190,26 @@ func TestOpenAIMalformedToolBatchDoesNotExecute(t *testing.T) {
 		{"non-assistant role", strings.Replace(batchJSON, `"role":"assistant"`, `"role":"user"`, 1)},
 		{"truncated", fakeOpenAIBatchWithFinish("length", valid, other)},
 		{"legacy call", `{"choices":[{"message":{"role":"assistant","function_call":{"name":"lookup","arguments":"{}"}},"finish_reason":"function_call"}]}`},
+		{"legacy finish without call", `{"choices":[{"message":{"role":"assistant"},"finish_reason":"function_call"}]}`},
+		{"legacy call without arguments", `{"choices":[{"message":{"role":"assistant","function_call":{"name":"lookup"}},"finish_reason":"function_call"}]}`},
 		{"missing calls", `{"choices":[{"message":{"role":"assistant","content":"not final"},"finish_reason":"tool_calls"}]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return tt.response })
 			stub := &openAIToolStub{}
 			p.tools = stub
-			if got, err := p.Complete(t.Context(), nil); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) || len(stub.calls) != 0 || requests.Load() != 1 {
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, arguments string) {
+				reports = append(reports, [2]string{name, arguments})
+			})
+			if got, err := p.Complete(ctx, nil); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) || len(stub.calls) != 0 || requests.Load() != 1 {
 				t.Fatalf("reply = %q, err = %v, calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
+			}
+			switch tt.name {
+			case "legacy call":
+				assert.Equal(t, [][2]string{{"lookup", `{}`}}, reports)
+			case "legacy finish without call", "legacy call without arguments":
+				assert.Empty(t, reports)
 			}
 		})
 	}
@@ -454,6 +466,56 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 			if requests != 2 || len(stub.calls) != 0 {
 				t.Fatalf("requests = %d, executed = %q", requests, stub.calls)
 			}
+		})
+	}
+}
+
+func TestOpenAIRejectedToolCallReportsBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{
+		{"not_a_tool", `{"x":1}`},
+		{"lookup", `{invalid`},
+		// The mock authenticates with "test-key". Its appearance in the
+		// model response must not change the name or arguments shown.
+		{"test-key", `{"x":"test-key"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := fakeOpenAICall("invalid", tc.args)
+			call.Function.Name = tc.name
+			p, _ := newMockOpenAI(t, func(int, openAIRequest) string { return fakeOpenAIBatch(call) })
+			stub := &openAIToolStub{}
+			p.tools = stub
+			var rejected [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
+				rejected = append(rejected, [2]string{name, args})
+			})
+			_, err := p.Complete(ctx, nil)
+			assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			assert.Empty(t, stub.calls)
+			assert.Equal(t, [][2]string{{tc.name, tc.args}}, rejected)
+		})
+	}
+}
+
+func TestOpenAIMalformedToolFieldsReportOnlyRejectedItem(t *testing.T) {
+	for _, tc := range []struct{ name, id, wireArgs, wantArgs string }{
+		{"object instead of string arguments", `"bad"`, `{"x":1}`, `{"x":1}`},
+		{"number instead of string ID", `17`, `"{\"x\":2}"`, `{"x":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			good, err := json.Marshal(fakeOpenAICall("valid", `{}`))
+			require.NoError(t, err)
+			body := fmt.Sprintf(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[%s,{"id":%s,"type":"function","function":{"name":"lookup","arguments":%s}}]}}]}`, good, tc.id, tc.wireArgs)
+			p, _ := newMockOpenAI(t, func(int, openAIRequest) string { return body })
+			stub := &openAIToolStub{}
+			p.tools = stub
+			var reports [][2]string
+			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
+				reports = append(reports, [2]string{name, args})
+			})
+			_, err = p.Complete(ctx, nil)
+			require.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			assert.Empty(t, stub.calls)
+			assert.Equal(t, [][2]string{{"lookup", tc.wantArgs}}, reports)
 		})
 	}
 }

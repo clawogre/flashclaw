@@ -146,6 +146,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	reportShellCompletion(progress.reportLine, notice.event)
 	modelCtx, cancel := context.WithCancel(ctx)
 	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
+	modelCtx = tools.WithInvalidToolCallSink(modelCtx, progress.reportInvalidTool)
 	var silentReason string
 	completions := shellCompletionsIn(ctx)
 	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)

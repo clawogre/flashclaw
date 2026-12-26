@@ -125,44 +125,49 @@ type TickerResult struct {
 	Tickers []Ticker `json:"tickers"`
 }
 
+// TickerArgumentError identifies input validation, as opposed to storage errors.
+type TickerArgumentError string
+
+func (e TickerArgumentError) Error() string { return string(e) }
+
 func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, key Key, now time.Time) (TickerResult, error) {
 	if c.Command != nil {
 		if c.Action != "set" {
-			return TickerResult{}, errors.New("command is only supported by set")
+			return TickerResult{}, TickerArgumentError("command is only supported by set")
 		}
 		if !ValidTickerShellCommand(*c.Command) {
-			return TickerResult{}, errors.New("command must be nonblank UTF-8, at most 4096 bytes, without NUL")
+			return TickerResult{}, TickerArgumentError("command must be nonblank UTF-8, at most 4096 bytes, without NUL")
 		}
 	}
 	switch c.Action {
 	case "list":
 		if c.Name != "" || c.Interval != "" || c.ExpiresIn != "" || c.Description != "" {
-			return TickerResult{}, errors.New("list takes no arguments")
+			return TickerResult{}, TickerArgumentError("list takes no arguments")
 		}
 	case "set", "remove":
 		if !ValidTickerName(c.Name) {
-			return TickerResult{}, errors.New("name must be 1–32 ASCII letters, digits, underscores or hyphens")
+			return TickerResult{}, TickerArgumentError("name must be 1–32 ASCII letters, digits, underscores or hyphens")
 		}
 	default:
-		return TickerResult{}, errors.New("use list, set or remove")
+		return TickerResult{}, TickerArgumentError("use list, set or remove")
 	}
 	switch c.Action {
 	case "set":
 		interval := parseTickerDuration(c.Interval)
 		if interval < MinTickerInterval || interval > MaxTickerInterval {
-			return TickerResult{}, errors.New("interval must be 30s–30d, using a whole number followed by s, m, h or d")
+			return TickerResult{}, TickerArgumentError("interval must be 30s–30d, using a whole number followed by s, m, h or d")
 		}
 		var lifetime time.Duration
 		if c.ExpiresIn != "forever" {
 			lifetime = parseTickerDuration(c.ExpiresIn)
 			if lifetime < interval {
-				return TickerResult{}, errors.New("expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d")
+				return TickerResult{}, TickerArgumentError("expires_in must be forever or a supported duration at least as long as the interval, using s, m, h or d")
 			}
 		}
 		description := strings.TrimSpace(c.Description)
 		if !utf8.ValidString(description) || description == "" || utf8.RuneCountInString(description) > maxTickerDescription ||
 			strings.ContainsFunc(description, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
-			return TickerResult{}, errors.New("description must contain 1–200 characters on one line")
+			return TickerResult{}, TickerArgumentError("description must contain 1–200 characters on one line")
 		}
 		if now.Before(time.Unix(0, math.MinInt64)) || now.After(time.Unix(0, math.MaxInt64-int64(max(interval, lifetime)))) {
 			return TickerResult{}, errors.New("timer dates are outside the supported clock range")
@@ -185,7 +190,7 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, ke
 		return TickerResult{[]Ticker{ticker}}, nil
 	case "remove":
 		if c.Interval != "" || c.ExpiresIn != "" || c.Description != "" {
-			return TickerResult{}, errors.New("remove takes only the timer name")
+			return TickerResult{}, TickerArgumentError("remove takes only the timer name")
 		}
 		removed, err := store.RemoveTicker(ctx, key, c.Name)
 		if err != nil {
