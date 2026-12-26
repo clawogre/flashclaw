@@ -15,17 +15,15 @@ import (
 	"flashclaw/internal/config"
 )
 
-const defaultDir = "/root/flashclaw/data"
-
-func configPath(pid string) (string, error) {
+func configPath(procRoot, pid string) (string, error) {
 	if pid == "0" {
-		return filepath.Join(defaultDir, config.DefaultPath), nil
+		return filepath.Join(config.DefaultDataDir, config.DefaultPath), nil
 	}
 	n, err := strconv.ParseUint(pid, 10, 31)
 	if err != nil || n == 0 {
 		return "", errors.New("cannot identify running flashclaw.service")
 	}
-	proc := filepath.Join("/proc", strconv.FormatUint(n, 10))
+	proc := filepath.Join(procRoot, strconv.FormatUint(n, 10))
 	b, err := os.ReadFile(filepath.Join(proc, "cmdline"))
 	if err != nil {
 		return "", errors.New("cannot read running service arguments")
@@ -40,7 +38,7 @@ func configPath(pid string) (string, error) {
 	}
 	flags := flag.NewFlagSet("running service", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	dir := flags.String("data-dir", defaultDir, "")
+	dir := flags.String("data-dir", config.DefaultDataDir, "")
 	flags.String("workspace", ".", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *dir == "" {
 		return "", errors.New("unrecognized running service flags")
@@ -54,8 +52,8 @@ func configPath(pid string) (string, error) {
 	}
 	return filepath.Join(*dir, config.DefaultPath), nil
 }
-func check(pid string) error {
-	path, err := configPath(pid)
+func check(procRoot, pid string) error {
+	path, err := configPath(procRoot, pid)
 	if err != nil {
 		return err
 	}
@@ -67,7 +65,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "expected service MainPID (0 when stopped)")
 		os.Exit(2)
 	}
-	if err := check(os.Args[1]); err != nil {
+	if err := check("/proc", os.Args[1]); err != nil {
 		fmt.Fprintf(os.Stderr, "FlashClaw upgrade refused before replacing the installed version: %v\n", err)
 		os.Exit(1)
 	}

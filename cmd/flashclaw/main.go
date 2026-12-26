@@ -52,10 +52,8 @@ func main() {
 
 const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id]] | flashclaw --version"
 
-const defaultDataDir = "/root/flashclaw/data/"
-
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
-	return dispatchWithDefaultDataDir(ctx, logger, args, out, defaultDataDir)
+	return dispatchWithDefaultDataDir(ctx, logger, args, out, config.DefaultDataDir)
 }
 
 func dispatchWithDefaultDataDir(ctx context.Context, logger *zap.Logger, args []string, out io.Writer, fallbackDataDir string) (result error) {

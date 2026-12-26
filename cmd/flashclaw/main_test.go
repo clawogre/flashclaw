@@ -58,7 +58,7 @@ func (f dispatchTestTransport) RoundTrip(r *http.Request) (*http.Response, error
 func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	root, data := t.TempDir(), t.TempDir()
 	require.NoError(t, os.Chmod(data, 0700))
-	assert.Equal(t, "/root/flashclaw/data/", defaultDataDir)
+	assert.Equal(t, "/root/flashclaw/data", filepath.Clean(config.DefaultDataDir))
 	writeConfig(t, filepath.Join(root, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
 	t.Chdir(root)
 	t.Setenv("FLASHCLAW_TELEGRAM_TOKEN", "legacy-value")
