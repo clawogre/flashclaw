@@ -283,7 +283,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		database, channels := storetest.Open(t, workspace)
 		done := make(chan error, 1)
 		go func() {
-			done <- RunScoped(ctx, contextTestToken, []int64{group, private}, user, provider, channels, zap.New(core), workspace, "", append(opts, bot.WithDebug())...)
+			done <- runScopedFixture(ctx, contextTestToken, []int64{group, private}, user, provider, channels, zap.New(core), workspace, "", append(opts, bot.WithDebug())...)
 		}()
 		synctest.Wait()
 		close(releaseBatch)

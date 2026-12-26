@@ -223,7 +223,7 @@ func TestSlowTraceNameSaveDoesNotBlockAnotherGroupsUpdate(t *testing.T) {
 		stopWriter := writer.start(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- RunScoped(ctx, contextTestToken, []int64{slowGroup, otherGroup}, owner, m, channels, zap.NewNop(), workspace, "", opts...)
+			done <- runScopedFixture(ctx, contextTestToken, []int64{slowGroup, otherGroup}, owner, m, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			close(store.release)

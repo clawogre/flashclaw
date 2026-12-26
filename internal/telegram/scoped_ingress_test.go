@@ -87,7 +87,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	defer server.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, "101:test", []int64{chat}, actor, model, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
+		done <- runScopedFixture(ctx, "101:test", []int64{chat}, actor, model, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
 	}()
 	defer func() {
 		cancel()
@@ -340,7 +340,7 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	defer server.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, "101:test", []int64{key.ChatID, other.ChatID}, actor, model, channels, zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
+		done <- runScopedFixture(ctx, "101:test", []int64{key.ChatID, other.ChatID}, actor, model, channels, zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
 	}()
 	defer func() {
 		cancel()

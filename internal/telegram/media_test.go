@@ -391,7 +391,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	done := make(chan error, 1)
 	_, channels := storetest.Open(t, ws)
 	go func() {
-		done <- RunScoped(ctx, "100:media", []int64{chatID}, userID, provider, channels, zap.NewNop(), ws, "", bot.WithServerURL("https://bot-api.invalid"))
+		done <- runScopedFixture(ctx, "100:media", []int64{chatID}, userID, provider, channels, zap.NewNop(), ws, "", bot.WithServerURL("https://bot-api.invalid"))
 	}()
 	defer func() {
 		cancel()

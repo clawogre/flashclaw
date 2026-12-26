@@ -87,6 +87,11 @@ func WithScheduler(ctx context.Context, cutoff time.Time, logger *zap.Logger) (c
 	}
 }
 
+// HasScheduler reports whether the service has injected its shared scheduler.
+func HasScheduler(ctx context.Context) bool {
+	return ctx.Value(schedulerKey{}) != nil
+}
+
 // Register adds a source when its lane admission is ready. The returned
 // function cancels and joins this source without affecting other platforms.
 func Register(ctx context.Context, source Source) (unregister func(), ok bool) {
@@ -117,17 +122,6 @@ func Register(ctx context.Context, source Source) (unregister func(), ok bool) {
 		stop()
 		<-done
 	}, true
-}
-
-// Run schedules a fixed set of sources and joins them when ctx is canceled.
-func Run(ctx context.Context, cutoff time.Time, logger *zap.Logger, sources ...Source) {
-	ctx, stop := WithScheduler(ctx, cutoff, logger)
-	defer stop()
-	for _, source := range sources {
-		unregister, _ := Register(ctx, source)
-		defer unregister()
-	}
-	<-ctx.Done()
 }
 
 type pass struct {

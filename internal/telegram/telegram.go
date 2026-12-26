@@ -148,6 +148,9 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	if storage == nil {
 		return errors.New("missing Telegram conversation storage")
 	}
+	if !timers.HasScheduler(ctx) {
+		return errors.New("missing shared Telegram scheduler")
+	}
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("an allowed chat and user are required for Telegram")
 	}
@@ -608,13 +611,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 	}
 	source := scopedTickerSource(storage, b.ID(), userID, allowedChats, wake)
-	unregister, registered := timers.Register(intake, source)
-	if !registered {
-		// Standalone callers own a standalone Telegram service.
-		standalone, stop := timers.WithScheduler(intake, time.Now(), logger)
-		defer stop()
-		unregister, _ = timers.Register(standalone, source)
-	}
+	unregister, _ := timers.Register(intake, source)
 	defer unregister()
 	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")

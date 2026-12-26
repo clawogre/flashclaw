@@ -24,7 +24,9 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
+	"flashclaw/internal/timers"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -200,7 +202,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = RunScoped(ctx, "100:test", []int64{chatID}, userID, provider, channels, logger, dir, "", bot.WithServerURL(srv.URL))
+			runErr = runScopedFixture(ctx, "100:test", []int64{chatID}, userID, provider, channels, logger, dir, "", bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()
@@ -324,4 +326,10 @@ func testRichMarkdown(t *testing.T, raw string) string {
 		t.Errorf("invalid rich Markdown payload: %q (decode error: %v)", raw, err)
 	}
 	return rich.Markdown
+}
+
+func runScopedFixture(ctx context.Context, token string, chats []int64, user int64, model conversation.Model, storage *sqlite.Channels, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
+	ctx, stop := timers.WithScheduler(ctx, time.Now(), logger)
+	defer stop()
+	return RunScoped(ctx, token, chats, user, model, storage, logger, workspace, dataDir, opts...)
 }

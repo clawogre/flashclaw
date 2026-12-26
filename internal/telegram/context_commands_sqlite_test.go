@@ -151,7 +151,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		workspace := t.TempDir()
 		core, logs := observer.New(zap.WarnLevel)
 		go func() {
-			done <- RunScoped(ctx, contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
+			done <- runScopedFixture(ctx, contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
 		}()
 		var stopped bool
 		defer func() {
