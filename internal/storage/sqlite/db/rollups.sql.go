@@ -24,43 +24,6 @@ func (q *Queries) ActivateRollups(ctx context.Context, arg ActivateRollupsParams
 	return err
 }
 
-const completeRollup = `-- name: CompleteRollup :execrows
-INSERT INTO memory_rollup_results (kind,source_day,outcome)
-VALUES (?1,?2,?3)
-ON CONFLICT(kind,source_day) DO UPDATE SET outcome=excluded.outcome
-WHERE memory_rollup_results.outcome=excluded.outcome
-`
-
-type CompleteRollupParams struct {
-	Kind      string
-	SourceDay string
-	Outcome   string
-}
-
-func (q *Queries) CompleteRollup(ctx context.Context, arg CompleteRollupParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completeRollup, arg.Kind, arg.SourceDay, arg.Outcome)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const getRollupResult = `-- name: GetRollupResult :one
-SELECT outcome FROM memory_rollup_results WHERE kind=?1 AND source_day=?2
-`
-
-type GetRollupResultParams struct {
-	Kind      string
-	SourceDay string
-}
-
-func (q *Queries) GetRollupResult(ctx context.Context, arg GetRollupResultParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getRollupResult, arg.Kind, arg.SourceDay)
-	var outcome string
-	err := row.Scan(&outcome)
-	return outcome, err
-}
-
 const getRollupSettings = `-- name: GetRollupSettings :one
 SELECT first_day, calendar_tz FROM memory_rollup_settings WHERE id=1
 `

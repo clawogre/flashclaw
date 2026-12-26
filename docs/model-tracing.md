@@ -66,7 +66,7 @@ tracing:
 
 - Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。仅本地输出或关闭追踪时，不采集这些名字，也不会为命名调用 Telegram。
 
-- 后台工作区记忆请求使用 `model.memory.day`、`model.memory.week` 和 `model.memory.month` Generation，分别对应每日提取、每日笔记汇总至周记和每周笔记汇总至月记。它们使用模型后端现有的 `openai.summarize` 或 `codex.summarize` trace 名称。普通聊天注入的工作区记忆也随实际 POST 正文采集。
+- 后台日记提取使用 `model.memory.day` Generation，沿用后端的 `openai.summarize` 或 `codex.summarize` trace 名称。旧版本才有 `model.memory.week` 和 `model.memory.month`。聊天注入的工作区记忆仍随实际 POST 正文采集。
 
 将元数据字段值保存为纯文本后，先解码 Base64，再解压 gzip，可逐字节还原正文。
 

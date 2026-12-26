@@ -340,23 +340,15 @@ func TestTickerAndJobClaims(t *testing.T) {
 	assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 }
 
-func TestRollupLedgerAllowsHoles(t *testing.T) {
+func TestRollupSettingsKeepFirstActivation(t *testing.T) {
 	store, _ := fixtureStore(t)
 	ctx := t.Context()
 	settings, err := store.ActivateRollups(ctx, "2026-12-01", "Europe/Paris")
 	require.NoError(t, err)
-	require.NoError(t, store.CompleteRollup(ctx, "day_to_week", "2026-12-03", "no_change"))
+	require.Equal(t, RollupSettings{FirstDay: "2026-12-01", Zone: "Europe/Paris"}, settings)
 	unchanged, err := store.ActivateRollups(ctx, "2026-12-07", "UTC")
 	require.NoError(t, err)
 	assert.Equal(t, settings, unchanged)
-	missing, err := store.RollupResult(ctx, "day_to_week", "2026-12-02")
-	require.NoError(t, err)
-	assert.Empty(t, missing)
-	result, err := store.RollupResult(ctx, "day_to_week", "2026-12-03")
-	require.NoError(t, err)
-	assert.Equal(t, "no_change", result)
-	require.ErrorIs(t, store.CompleteRollup(ctx, "day_to_week", "2026-12-03", "appended"), ErrConflict)
-	require.Error(t, store.CompleteRollup(ctx, "week_to_month", "2026-12-02", "appended"))
 }
 
 func TestCompactionDoesNotMakeExcludedHistoryMemorySafe(t *testing.T) {

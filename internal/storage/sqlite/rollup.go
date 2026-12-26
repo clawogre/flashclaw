@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -49,33 +48,4 @@ func (s *Store) RollupSettings(ctx context.Context) (RollupSettings, error) {
 		return RollupSettings{}, err
 	}
 	return out, validateZone(out.Zone)
-}
-
-func validateRollupKey(kind, source string) error {
-	day, err := calendarDay(source)
-	if err != nil {
-		return err
-	}
-	if kind != "day_to_week" && (kind != "week_to_month" || day.Weekday() != time.Monday) {
-		return errors.New("invalid memory rollup source")
-	}
-	return nil
-}
-
-func (s *Store) RollupResult(ctx context.Context, kind, source string) (string, error) {
-	if err := validateRollupKey(kind, source); err != nil {
-		return "", err
-	}
-	outcome, err := s.queries.GetRollupResult(ctx, db.GetRollupResultParams{Kind: kind, SourceDay: source})
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return outcome, err
-}
-
-func (s *Store) CompleteRollup(ctx context.Context, kind, source, outcome string) error {
-	if err := validateRollupKey(kind, source); err != nil {
-		return err
-	}
-	return changed(s.queries.CompleteRollup(ctx, db.CompleteRollupParams{Kind: kind, SourceDay: source, Outcome: outcome}))
 }
