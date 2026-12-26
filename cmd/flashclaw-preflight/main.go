@@ -15,7 +15,7 @@ import (
 	"flashclaw/internal/config"
 )
 
-func configPath(pid string) (string, error) {
+func configPath(procRoot, pid string) (string, error) {
 	if pid == "0" {
 		return filepath.Join(config.DefaultDataDir, config.DefaultPath), nil
 	}
@@ -23,7 +23,7 @@ func configPath(pid string) (string, error) {
 	if err != nil || n == 0 {
 		return "", errors.New("cannot identify running flashclaw.service")
 	}
-	proc := filepath.Join("/proc", strconv.FormatUint(n, 10))
+	proc := filepath.Join(procRoot, strconv.FormatUint(n, 10))
 	b, err := os.ReadFile(filepath.Join(proc, "cmdline"))
 	if err != nil {
 		return "", errors.New("cannot read running service arguments")
@@ -52,8 +52,8 @@ func configPath(pid string) (string, error) {
 	}
 	return filepath.Join(*dir, config.DefaultPath), nil
 }
-func check(pid string) error {
-	path, err := configPath(pid)
+func check(procRoot, pid string) error {
+	path, err := configPath(procRoot, pid)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "expected service MainPID (0 when stopped)")
 		os.Exit(2)
 	}
-	if err := check(os.Args[1]); err != nil {
+	if err := check("/proc", os.Args[1]); err != nil {
 		fmt.Fprintf(os.Stderr, "FlashClaw upgrade refused before replacing the installed version: %v\n", err)
 		os.Exit(1)
 	}
