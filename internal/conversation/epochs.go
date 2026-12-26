@@ -2,14 +2,6 @@ package conversation
 
 import "context"
 
-// Epoch is a coherent, bounded view of conversation history and its memory progress.
-type Epoch struct {
-	ID                                                         int64
-	Key                                                        Key
-	Summary                                                    string
-	BaseThroughID, OwnedAfterID, CurrentVersion, MemoryVersion int64
-}
-
 // MemorySummaryPrompt is intentionally independent of the live chat prompt and tools.
 const MemorySummaryPrompt = `输出一个 JSON 对象数组，不要加代码围栏。每个对象是一条能单独读懂的记忆，只用 type、title、body、refs 四个字段。只从标记为新增的材料中提取记忆，保留以后值得查用的信息。较早的上下文只帮助理解；existing_daily 是当天已有的完整正文，不要重复。没有值得新增的内容就返回 []。
 

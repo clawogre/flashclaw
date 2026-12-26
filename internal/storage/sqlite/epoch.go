@@ -40,14 +40,6 @@ func (s *Store) ActiveEpoch(ctx context.Context, scope Scope) (Epoch, error) {
 }
 
 func (s *Store) PendingEpochs(ctx context.Context, scope Scope, after int64, limit int) ([]Epoch, error) {
-	return s.pendingEpochs(ctx, scope, after, limit, false)
-}
-
-func (s *Store) PendingDailyEpochs(ctx context.Context, scope Scope, after int64, limit int) ([]Epoch, error) {
-	return s.pendingEpochs(ctx, scope, after, limit, true)
-}
-
-func (s *Store) pendingEpochs(ctx context.Context, scope Scope, after int64, limit int, prepared bool) ([]Epoch, error) {
 	if err := s.check(scope); err != nil {
 		return nil, err
 	}
@@ -55,7 +47,7 @@ func (s *Store) pendingEpochs(ctx context.Context, scope Scope, after int64, lim
 		return nil, errors.New("invalid pending epoch page")
 	}
 	rows, err := s.queries.ListPendingEpochs(ctx, db.ListPendingEpochsParams{
-		ConversationID: scope.id, AfterID: after, Prepared: sqliteBool(prepared), PageSize: int64(limit),
+		ConversationID: scope.id, AfterID: after, PageSize: int64(limit),
 	})
 	if err != nil {
 		return nil, err

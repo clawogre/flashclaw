@@ -8,7 +8,6 @@ SELECT * FROM context_epochs WHERE conversation_id=sqlc.arg(conversation_id) AND
 SELECT * FROM context_epochs
 WHERE conversation_id=sqlc.arg(conversation_id) AND id>sqlc.arg(after_id)
   AND stable_through_turn_id>memorized_through_turn_id
-  AND (CAST(sqlc.arg(prepared) AS INTEGER)=0 OR pending_daily_day IS NOT NULL)
 ORDER BY id LIMIT sqlc.arg(page_size);
 
 -- name: HasExcludedTurns :one
