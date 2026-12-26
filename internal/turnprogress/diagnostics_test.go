@@ -33,7 +33,8 @@ func TestPlanTurnErrorUTF16Boundary(t *testing.T) {
 	// U+1F9EA occupies two UTF-16 units. The fixed text above is all BMP.
 	diagnostic := strings.Repeat("a", MaxUTF16-len([]rune(heading+diagnosticHeading+metadata))-2) + "🧪"
 	plan := func(diagnostic string) TurnErrorNotice {
-		return PlanTurnError("处理超时。", diagnostic, timestamp, "fixture", "deadline_exceeded", "vfixture", MaxUTF16, func(text string) bool {
+		// Keep the independent byte guard above the UTF-16 boundary.
+		return PlanTurnError("处理超时。", diagnostic, timestamp, "fixture", "deadline_exceeded", "vfixture", MaxUTF16*3, func(text string) bool {
 			return UTF16Units(text) <= MaxUTF16
 		})
 	}
