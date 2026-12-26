@@ -4,6 +4,7 @@ package storetest
 import (
 	"context"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -49,6 +50,17 @@ func Bind(t testing.TB, channels *sqlite.Channels, identity sqlite.Identity, key
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, session.Close()) })
 	return session
+}
+
+// ModelImage binds a stored fixture image without advertising image tools.
+func ModelImage(t testing.TB, ctx context.Context, src io.Reader) (context.Context, []string) {
+	t.Helper()
+	key := conversation.Key{ChatID: 42}
+	_, channels := Open(t, t.TempDir())
+	images := Bind(t, channels, TelegramIdentity(key), key).Images
+	id, err := images.Put(ctx, src)
+	require.NoError(t, err)
+	return conversation.WithImageReplayOnly(conversation.WithImageStore(ctx, images)), []string{id}
 }
 
 // RejectIncognitoResetWrites injects deterministic SQLite failures just for

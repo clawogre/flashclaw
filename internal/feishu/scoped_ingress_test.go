@@ -138,7 +138,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 		reply:  func(context.Context, incoming, string) error { return nil },
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			calls++
-			_, images, err := conversation.TakeModelImages(ctx, messages)
+			images, err := conversation.TakeModelImages(ctx, messages)
 			if err != nil {
 				return "", err
 			}

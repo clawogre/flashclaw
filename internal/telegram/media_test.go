@@ -312,7 +312,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		calls.Add(1)
 		text := messages[len(messages)-1].Content
-		_, parts, err := conversation.TakeModelImages(ctx, messages)
+		parts, err := conversation.TakeModelImages(ctx, messages)
 		assert.NoError(t, err, "invalid model image input")
 		if len(parts) != 0 || text == caption {
 			current := parts[len(messages)-1]

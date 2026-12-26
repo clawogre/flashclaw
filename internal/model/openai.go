@@ -194,7 +194,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
-	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
+	messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
@@ -206,7 +206,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	wireBoundary := input.appendMessages(messages, &ids, messageImages, imageParts, boundary)
 	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
-		_, urls, err := conversation.TakeModelImages(ctx, messages)
+		urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
 			return err
 		}
@@ -248,7 +248,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	used := make(map[string]bool)
 	var geminiSequence int
 	appendUser := func(batch []conversation.Message) error {
-		_, parts, err := conversation.TakeModelImages(ctx, batch)
+		parts, err := conversation.TakeModelImages(ctx, batch)
 		if err != nil {
 			return err
 		}

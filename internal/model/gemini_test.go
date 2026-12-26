@@ -31,7 +31,6 @@ import (
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
-	"flashclaw/internal/vision"
 )
 
 const geminiFixtureKey = "synthetic-google-fixture"
@@ -552,11 +551,9 @@ func TestGeminiVisualChatIgnoresLocalTokenEstimate(t *testing.T) {
 	p.WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
 	var pixels bytes.Buffer
 	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&pixels)
-	require.NoError(t, err)
-	ctx := conversation.WithModelImage(t.Context(), img)
+	ctx, ids := storetest.ModelImage(t, t.Context(), &pixels)
 	p.textCounter = func(string) (int64, bool) { return 400_001, true }
-	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo"}})
+	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo", ImageIDs: ids}})
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 }

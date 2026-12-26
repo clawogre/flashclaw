@@ -21,9 +21,9 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
-	"flashclaw/internal/vision"
 )
 
 func copilotSSE(events ...string) string {
@@ -277,9 +277,7 @@ func TestCopilotLargeMemoryStreamAndChatLimit(t *testing.T) {
 func TestCopilotVisualChatIgnoresLocalTokenEstimate(t *testing.T) {
 	var pixels bytes.Buffer
 	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&pixels)
-	require.NoError(t, err)
-	ctx := conversation.WithModelImage(t.Context(), img)
+	ctx, ids := storetest.ModelImage(t, t.Context(), &pixels)
 	calls := 0
 	session := copilotReviewSession(t, func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -297,8 +295,8 @@ func TestCopilotVisualChatIgnoresLocalTokenEstimate(t *testing.T) {
 	})
 	adapter := session.NewModel("gpt-fixture", "").WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
 	adapter.textCounter = func(string) (int64, bool) { return 400_001, true }
-	messages := []conversation.Message{{Role: "user", Content: "fixture photo"}}
-	_, err = adapter.Complete(ctx, messages)
+	messages := []conversation.Message{{Role: "user", Content: "fixture photo", ImageIDs: ids}}
+	_, err := adapter.Complete(ctx, messages)
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 }

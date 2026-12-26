@@ -169,7 +169,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 					current := messages[len(messages)-1]
 					input = append(input, current.Content)
 					imageIDs = append(imageIDs, current.ImageIDs...)
-					_, parts, err := conversation.TakeModelImages(ctx, messages)
+					parts, err := conversation.TakeModelImages(ctx, messages)
 					if tc.withImage {
 						assert.Len(t, parts[len(messages)-1], 1)
 					}
