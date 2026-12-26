@@ -65,7 +65,7 @@ pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 
 ### 测试部署验收
 
-确认 GitHub 上的 `CI checks` 已通过。用独立测试 Bot、临时工作区和绝对路径的独立 `storage.db_path` 启动待验收二进制，确认 `--version` 返回预期版本与提交。请求 Bot 写入工作区外的临时文件，检查磁盘内容和正式回复，并在日志中核对 `Telegram reply acknowledged` 事件的 `kind` 为 `answer`。
+确认 GitHub 上的 `CI checks` 已通过。按 [README 快速开始](../README.md#快速开始) 准备独立测试 Bot 和独立私有数据目录，再用待验收二进制启动，确认 `--version` 返回预期版本与提交。请求 Bot 写入工作区外的临时文件，检查磁盘内容和正式回复，并在日志中核对 `Telegram reply acknowledged` 事件的 `kind` 为 `answer`。
 
 ### 创建发布 tag
 
