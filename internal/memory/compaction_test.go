@@ -99,8 +99,8 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.NotEqual(t, old.ID, state.EpochID)
 			var extracted []dailyInput
 			entries := new(vikingtest.Entries)
-			w, err := Open(dir, entries, nil, func(_ context.Context, kind, input string) (string, error) {
-				require.Equal(t, "day", kind)
+			w, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, input string, ids []string) (string, error) {
+				require.Empty(t, ids)
 				var got dailyInput
 				require.NoError(t, json.Unmarshal([]byte(input), &got))
 				extracted = append(extracted, got)
@@ -110,7 +110,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			defer w.Close()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
 			for _, id := range []int64{old.ID, state.EpochID} {
-				require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, id, day, nil))
+				require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, id, day))
 			}
 
 			sealed, err := store.Epoch(ctx, scope, old.ID)
@@ -231,19 +231,11 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 2, conversation.ImageToolResult(initial), []string{initial}))
 			require.NoError(t, store.FinishTurn(ctx, scope, last, "silent", nil, day))
 			entries := new(vikingtest.Entries)
-			w, err := Open(dir, entries, nil, func(context.Context, string, string) (string, error) {
-				t.Fatal("typed attachments reached the text summarizer")
-				return "", nil
-			}, zap.NewNop())
-			require.NoError(t, err)
-			defer w.Close()
-			_, err = entries.Add(ctx, day, literal)
-			require.NoError(t, err)
-
 			calls := 0
 			counted := countedImageReads{Storage: images, reads: make(map[string]int)}
 			addition := "Keep image://" + retrieved
-			err = w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, func(ctx context.Context, payload string, ids []string) (string, error) {
+			w, err := Open(dir, entries, nil, func(ctx context.Context, gotScope sqlite.Scope, payload string, ids []string) (string, error) {
+				require.Equal(t, scope, gotScope)
 				calls++
 				var input dailyInput
 				require.NoError(t, json.Unmarshal([]byte(payload), &input))
@@ -276,7 +268,13 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 					encoded, _ := json.Marshal([]memoryEntry{{Type: "事实", Title: "Attachment", Body: addition, Refs: []string{}}})
 					return string(encoded), nil
 				}
-			})
+			}, zap.NewNop())
+			require.NoError(t, err)
+			defer w.Close()
+			_, err = entries.Add(ctx, day, literal)
+			require.NoError(t, err)
+
+			err = w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day)
 			require.Equal(t, 1, calls)
 			latest, readErr := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, readErr)
@@ -329,14 +327,8 @@ func TestToolErasureWaitsForArchivedExtraction(t *testing.T) {
 		require.Equal(t, want, n)
 	}
 	sweep(0)
-	w, err := Open(dir, new(vikingtest.Entries), nil, func(context.Context, string, string) (string, error) {
-		t.Fatal("missing image handoff")
-		return "", nil
-	}, zap.NewNop())
-	require.NoError(t, err)
-	defer w.Close()
 	invoked := false
-	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, s, scope, e.ID, now, func(ctx context.Context, payload string, ids []string) (string, error) {
+	w, err := Open(dir, new(vikingtest.Entries), nil, func(ctx context.Context, _ sqlite.Scope, payload string, ids []string) (string, error) {
 		invoked = true
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
@@ -350,7 +342,10 @@ func TestToolErasureWaitsForArchivedExtraction(t *testing.T) {
 		require.Equal(t, []string{imageID}, ids)
 		_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, images), payload, ids)
 		return "[]", err
-	}))
+	}, zap.NewNop())
+	require.NoError(t, err)
+	defer w.Close()
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, s, scope, e.ID, now))
 	require.True(t, invoked)
 	sweep(3)
 	sweep(0)

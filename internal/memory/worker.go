@@ -13,6 +13,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const (
@@ -20,21 +21,22 @@ const (
 	maxHourlyItems = 512
 )
 
-type Summarizer func(context.Context, string, string) (string, error)
+// DailySummary extracts one day of memory using images from the authorized scope.
+type DailySummary func(ctx context.Context, scope sqlite.Scope, input string, ids []string) (string, error)
 
 type Worker struct {
 	longTerm            *os.Root
 	entries             EntryStore
 	summaries           SummarySource
 	workspaceExtraction *workspaceExtraction
-	summarize           Summarizer
+	summarize           DailySummary
 	log                 *zap.Logger
 	loc                 *time.Location
 }
 
 // Open anchors only the user-maintained long-term memory directory. Automatic
 // memory lives exclusively in the configured OpenViking instance.
-func Open(workspace string, entries EntryStore, summaries SummarySource, summarize Summarizer, log *zap.Logger) (*Worker, error) {
+func Open(workspace string, entries EntryStore, summaries SummarySource, summarize DailySummary, log *zap.Logger) (*Worker, error) {
 	if entries == nil {
 		return nil, errors.New("OpenViking memory store is required")
 	}
@@ -169,22 +171,14 @@ type invalidSummaryError struct{ reason string }
 
 func (*invalidSummaryError) Error() string { return "invalid_summary" }
 
-func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) ([]string, error) {
+func (w *Worker) requestDaily(ctx context.Context, scope sqlite.Scope, payload dailyInput, imageIDs []string) ([]string, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode memory input: %w", err)
 	}
 	request, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	var result string
-	if len(imageIDs) != 0 {
-		if summarizeImages == nil {
-			return nil, newSummaryRequestError(conversation.ErrImageSummaryUnavailable)
-		}
-		result, err = summarizeImages(request, string(b), imageIDs)
-	} else {
-		result, err = w.summarize(request, kind, string(b))
-	}
+	result, err := w.summarize(request, scope, string(b), imageIDs)
 	if err != nil {
 		return nil, newSummaryRequestError(err)
 	}

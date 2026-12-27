@@ -45,8 +45,8 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 	writeTurn(b, "excluded", true)
 	last := writeTurn(b, "eligible", false)
 	var seen []string
-	worker, err := Open(root, new(vikingtest.Entries), nil, func(_ context.Context, kind string, payload string) (string, error) {
-		require.Equal(t, "day", kind)
+	worker, err := Open(root, new(vikingtest.Entries), nil, func(_ context.Context, _ sqlite.Scope, payload string, ids []string) (string, error) {
+		require.Empty(t, ids)
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
 		require.Len(t, input.Turns, 1)
@@ -61,7 +61,7 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", start,
 		func(ctx context.Context, after int64, limit int) ([]sqlite.ScopedIdentity, int64, error) {
 			return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, authorize)
-		}, nil))
+		}))
 	worker.drainWorkspace(ctx)
 	assert.Equal(t, []string{"failure", "eligible"}, seen)
 	aEpoch, err := store.Epoch(ctx, a, failedEpoch.ID)
@@ -118,9 +118,9 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	calls := 0
 	var added int64
 	entries := new(vikingtest.Entries)
-	w, err := Open(dir, entries, nil, func(_ context.Context, kind, payload string) (string, error) {
+	w, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, payload string, ids []string) (string, error) {
 		calls++
-		require.Equal(t, "day", kind)
+		require.Empty(t, ids)
 		var got dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &got))
 		if calls == 1 {
@@ -138,13 +138,13 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	}, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
-	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day))
 	advanced, err := store.Epoch(ctx, scope, e.ID)
 	require.NoError(t, err)
 	require.Equal(t, last, advanced.MemorizedThrough)
 	require.Equal(t, added, advanced.StableThrough)
-	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
-	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day))
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day))
 	require.Equal(t, 2, calls)
 	body, err := entries.Existing(ctx, day)
 	require.NoError(t, err)
@@ -163,7 +163,7 @@ func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
 	second := finishTestTurn(t, store, fs, sqlite.Input{Body: "feishu fixture"}, "silent", now)
 	var seen []string
 	entries := new(vikingtest.Entries)
-	w, err := Open(dir, entries, nil, func(_ context.Context, _ string, payload string) (string, error) {
+	w, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, payload string, _ []string) (string, error) {
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
 		require.Len(t, input.Turns, 1)
@@ -186,7 +186,7 @@ func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
 			default:
 				return nil, after + 1, nil
 			}
-		}, nil))
+		}))
 	w.drainWorkspace(ctx)
 	require.Equal(t, []string{"feishu fixture"}, seen)
 	epoch, err := store.ActiveEpoch(ctx, tg)
@@ -229,7 +229,7 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 			require.NoError(t, err)
 			entries := &secondWriteFails{fail: true}
 			calls := 0
-			worker, err := Open(dir, entries, nil, func(_ context.Context, _ string, raw string) (string, error) {
+			worker, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, raw string, _ []string) (string, error) {
 				calls++
 				var input dailyInput
 				require.NoError(t, json.Unmarshal([]byte(raw), &input))
@@ -247,7 +247,7 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 			require.NoError(t, err)
 			defer worker.Close()
 			worker.loc = time.UTC
-			require.Error(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, day, nil))
+			require.Error(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, day))
 			saved, err := db.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
 			require.Zero(t, saved.MemorizedThrough)
@@ -260,7 +260,7 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 				retry = day.Add(time.Hour)
 			}
 			entries.fail = false
-			require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, retry, nil))
+			require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, retry))
 			saved, err = db.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
 			require.Equal(t, end, saved.MemorizedThrough)

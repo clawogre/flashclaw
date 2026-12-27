@@ -122,7 +122,7 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 			}
 			_, err = registry.Summarize(t.Context(), "manual or automatic compaction input")
 			require.NoError(t, err)
-			_, err = registry.SummarizeDailyMemoryWithImages(t.Context(), "daily extraction input", nil)
+			_, err = registry.SummarizeDailyMemory(t.Context(), "daily extraction input", nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.global, registry.DefaultModelRef())
 			assert.Equal(t, tc.want, inference)

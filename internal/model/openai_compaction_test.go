@@ -105,7 +105,7 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 			summarize := model.Summarize
 			if tc.memory {
 				summarize = func(ctx context.Context, input string) (string, error) {
-					return model.SummarizeMemory(ctx, "week", input)
+					return model.SummarizeDailyMemory(ctx, input, nil)
 				}
 			}
 			got, err := summarize(ctx, transcript)

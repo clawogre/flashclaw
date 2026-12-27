@@ -24,17 +24,13 @@ func (m *Model) SummarizeWithImages(ctx context.Context, transcript string, imag
 	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
-// SummarizeMemory runs a text-only memory consolidation request.
-func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
-	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
-}
-
-// SummarizeDailyMemoryWithImages extracts daily memory from a typed epoch transcript.
-func (m *Model) SummarizeDailyMemoryWithImages(ctx context.Context, input string, imageIDs []string) (string, error) {
-	if len(imageIDs) == 0 {
-		return m.SummarizeMemory(ctx, "day", input)
+// SummarizeDailyMemory extracts memory from an epoch transcript and its ordered images.
+func (m *Model) SummarizeDailyMemory(ctx context.Context, input string, imageIDs []string) (string, error) {
+	prompt := conversation.MemorySummaryPrompt
+	if len(imageIDs) != 0 {
+		prompt += conversation.DailyMemoryImagePrompt
 	}
-	return m.summarize(ctx, "model.memory.day", conversation.MemorySummaryPrompt+conversation.DailyMemoryImagePrompt, input, imageIDs)
+	return m.summarize(ctx, "model.memory.day", prompt, input, imageIDs)
 }
 
 func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {

@@ -363,17 +363,13 @@ func (p *OpenAI) SummarizeWithImages(ctx context.Context, transcript string, ima
 	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
-// SummarizeMemory runs a text-only memory consolidation request.
-func (p *OpenAI) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
-	return p.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
-}
-
-// SummarizeDailyMemoryWithImages extracts daily memory from a typed epoch transcript.
-func (p *OpenAI) SummarizeDailyMemoryWithImages(ctx context.Context, input string, imageIDs []string) (string, error) {
-	if len(imageIDs) == 0 {
-		return p.SummarizeMemory(ctx, "day", input)
+// SummarizeDailyMemory extracts memory from an epoch transcript and its ordered images.
+func (p *OpenAI) SummarizeDailyMemory(ctx context.Context, input string, imageIDs []string) (string, error) {
+	prompt := conversation.MemorySummaryPrompt
+	if len(imageIDs) != 0 {
+		prompt += conversation.DailyMemoryImagePrompt
 	}
-	return p.summarize(ctx, "model.memory.day", conversation.MemorySummaryPrompt+conversation.DailyMemoryImagePrompt, input, imageIDs)
+	return p.summarize(ctx, "model.memory.day", prompt, input, imageIDs)
 }
 
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
@@ -959,7 +955,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			if !tooLarge && checkImageRefusal {
 				payload.Error = InferenceError{}
 				if jsonv2.Unmarshal(b, &payload) == nil && payload.Error.RefusesImageInput() {
-					cause := &ImageInputUnsupportedError{Summary: strings.HasPrefix(operation, "model.memory.") || compaction}
+					cause := &ImageInputUnsupportedError{Summary: IsBackgroundMemory(operation) || compaction}
 					return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 				}
 			}

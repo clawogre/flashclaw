@@ -46,11 +46,9 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
 			entries := new(vikingtest.Entries)
-			w, err := Open(dir, entries, nil, func(_ context.Context, kind, _ string) (string, error) {
+			w, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, _ string, ids []string) (string, error) {
 				calls++
-				if kind != "day" {
-					t.Fatalf("summarizer got %q, want day", kind)
-				}
+				require.Empty(t, ids)
 				return "", fmt.Errorf("%s: %w", summaryPrivateDetail, tc.cause)
 			}, zap.New(core))
 			require.NoError(t, err)
@@ -58,7 +56,7 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
 				func(ctx context.Context, after int64, limit int) ([]sqlite.ScopedIdentity, int64, error) {
 					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
-				}, nil))
+				}))
 			w.drainWorkspace(ctx)
 			latest, err := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
@@ -100,9 +98,9 @@ func TestDailySummaryValidation(t *testing.T) {
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
 			entries := new(vikingtest.Entries)
-			w, err := Open(dir, entries, nil, func(_ context.Context, kind, input string) (string, error) {
+			w, err := Open(dir, entries, nil, func(_ context.Context, _ sqlite.Scope, input string, ids []string) (string, error) {
 				calls++
-				require.Equal(t, "day", kind)
+				require.Empty(t, ids)
 				require.Contains(t, input, summaryPrivateDetail)
 				if tc.addition != "" {
 					b, _ := json.Marshal([]memoryEntry{{Type: "事实", Title: "Addition", Body: tc.addition, Refs: []string{}}})
@@ -115,7 +113,7 @@ func TestDailySummaryValidation(t *testing.T) {
 			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
 				func(ctx context.Context, after int64, limit int) ([]sqlite.ScopedIdentity, int64, error) {
 					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
-				}, nil))
+				}))
 			w.drainWorkspace(ctx)
 			latest, err := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
@@ -201,12 +199,12 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
 			require.NoError(t, err)
 			entries := new(vikingtest.Entries)
-			w, err := Open(dir, entries, nil, p.SummarizeMemory, zap.NewNop())
+			w, err := Open(dir, entries, nil, unscopedSummary(p.SummarizeDailyMemory), zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
 			_, err = entries.Add(ctx, day, note)
 			require.NoError(t, err)
-			extractErr := w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil)
+			extractErr := w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day)
 			var failure *summaryRequestError
 			require.ErrorAs(t, extractErr, &failure)
 			require.Equal(t, "input_too_large", failure.reason)

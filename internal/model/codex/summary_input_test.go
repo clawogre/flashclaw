@@ -217,8 +217,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	}
 	type summaryProvider interface {
 		conversation.Model
-		SummarizeMemory(context.Context, string, string) (string, error)
-		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+		SummarizeDailyMemory(context.Context, string, []string) (string, error)
 	}
 	var provider summaryProvider
 	budget := model.ImageRequestBudget{MaxBytes: 1024}
@@ -240,12 +239,8 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 
 	var operationErr error
 	if operation == "daily" {
-		var got string
-		if withImage {
-			got, operationErr = provider.SummarizeDailyMemoryWithImages(ctx, string(daily), ids)
-		} else {
-			got, operationErr = provider.SummarizeMemory(ctx, "day", string(daily))
-		}
+		got, err := provider.SummarizeDailyMemory(ctx, string(daily), ids)
+		operationErr = err
 		if status == http.StatusOK && got != answer {
 			t.Fatalf("summary = %q, err = %v", got, operationErr)
 		}

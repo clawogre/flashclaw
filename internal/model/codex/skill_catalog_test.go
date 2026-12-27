@@ -33,6 +33,7 @@ func testCodexSkillCatalogRequestScope(t *testing.T, bound bool) {
 	}
 	require.NoError(t, writeSkill("first"))
 	const label = "Workspace skill catalog"
+	const shellRequestIndex = 5 // After two chat requests, compaction, and daily extraction.
 	var requests atomic.Int32
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -48,7 +49,7 @@ func testCodexSkillCatalogRequestScope(t *testing.T, bound bool) {
 		i := requests.Add(1)
 		load := slices.ContainsFunc(req.Tools, func(tool struct{ Name string }) bool { return tool.Name == "load_skill" })
 		legacy := slices.ContainsFunc(req.Tools, func(tool struct{ Name string }) bool { return tool.Name == "list_skills" })
-		if load != (i <= 2 || i == 7) || legacy || (i >= 3 && i < 7 && len(req.Tools) != 0) || strings.Contains(string(req.Input), label) {
+		if load != (i <= 2 || i == shellRequestIndex) || legacy || (i >= 3 && i < shellRequestIndex && len(req.Tools) != 0) || strings.Contains(string(req.Input), label) {
 			t.Errorf("request %d has unexpected tools or input", i)
 		}
 		if i <= 2 {
@@ -66,7 +67,7 @@ func testCodexSkillCatalogRequestScope(t *testing.T, bound bool) {
 				!strings.HasSuffix(req.Instructions, "\n"+want) || strings.Contains(req.Instructions, "private body") || strings.Contains(req.Instructions, "ignored metadata") {
 				t.Errorf("request %d has unexpected instructions %q", i, req.Instructions)
 			}
-		} else if strings.Contains(req.Instructions, label) || (i == 7 && req.Instructions != "System prompt") {
+		} else if strings.Contains(req.Instructions, label) || (i == shellRequestIndex && req.Instructions != "System prompt") {
 			t.Errorf("request %d has unexpected instructions %q", i, req.Instructions)
 		}
 		if i == 1 {
@@ -93,14 +94,12 @@ func testCodexSkillCatalogRequestScope(t *testing.T, bound bool) {
 	if _, err := m.Summarize(tools.WithTelegramTurn(t.Context()), "fixture transcript"); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"day", "week", "month"} {
-		_, err := m.SummarizeMemory(tools.WithTelegramTurn(t.Context()), kind, "fixture transcript")
-		require.NoError(t, err)
-	}
+	_, err := m.SummarizeDailyMemory(tools.WithTelegramTurn(t.Context()), "fixture transcript", nil)
+	require.NoError(t, err)
 	if _, err := m.Complete(tools.WithShellCompletion(t.Context()), messages); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 7 || m.prompt != "System prompt" || len(messages) != 1 || messages[0].Content != "fixture" {
+	if requests.Load() != shellRequestIndex || m.prompt != "System prompt" || len(messages) != 1 || messages[0].Content != "fixture" {
 		t.Fatal("unexpected request count or mutation of the base prompt or messages")
 	}
 }

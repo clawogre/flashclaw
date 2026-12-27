@@ -64,7 +64,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		protocol     bool
 		want         string
 		memory       bool
-		largeRollup  string
+		largeInput   bool
 	}{
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
 		{name: "reasoning then summary", events: reasoningFrames, output: []map[string]any{text}, want: "compact facts"},
@@ -91,13 +91,12 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "empty final text with prior deltas", events: delta, output: []map[string]any{followUpTestAnswer(" ")}, protocol: true},
 		{name: "duplicate terminal status", events: "data: " + `{"type":"response.completed","response":{"status":"incomplete","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}]}}` + "\n\n", protocol: true},
 		{name: "complete large memory addition", memory: true, output: []map[string]any{followUpTestAnswer(longSummary)}, events: longDelta, want: longSummary},
-		{name: "oversized weekly input", memory: true, largeRollup: "week", output: []map[string]any{text}, want: "compact facts"},
-		{name: "oversized monthly input", memory: true, largeRollup: "month", output: []map[string]any{text}, want: "compact facts"},
+		{name: "oversized daily input", memory: true, largeInput: true, output: []map[string]any{text}, want: "compact facts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputText := transcript
-			if tc.largeRollup != "" {
-				inputText = `{"new_notes":"` + strings.Repeat("x", maxCodexRequestBytes) + `","existing":"kept tail"}`
+			if tc.largeInput {
+				inputText = `{"existing_daily":"` + strings.Repeat("x", maxCodexRequestBytes) + `","existing":"kept tail"}`
 			}
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
@@ -171,12 +170,8 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			})
 			summarize := model.Summarize
 			if tc.memory {
-				kind := tc.largeRollup
-				if kind == "" {
-					kind = "week"
-				}
 				summarize = func(ctx context.Context, input string) (string, error) {
-					return model.SummarizeMemory(ctx, kind, input)
+					return model.SummarizeDailyMemory(ctx, input, nil)
 				}
 			}
 			got, err := summarize(ctx, inputText)
