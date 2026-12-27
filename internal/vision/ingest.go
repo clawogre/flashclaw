@@ -11,6 +11,8 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	_ "image/jpeg" // Register JPEG with image.Decode.
+	_ "image/png"  // Register PNG with image.Decode.
 	"io"
 	"math"
 	"net/http"

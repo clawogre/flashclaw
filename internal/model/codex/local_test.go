@@ -17,7 +17,6 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite/storetest"
-	"flashclaw/internal/vision"
 )
 
 const localTestModelID = "Fixture[Chat]"
@@ -242,10 +241,10 @@ func TestLocalProxyCancellation(t *testing.T) {
 func TestLocalProxyImageAndSummaries(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
-	img, err := vision.Read(bytes.NewReader(buf.Bytes()))
-	require.NoError(t, err)
-
 	t.Run("image", func(t *testing.T) {
+		ctx, ids := storetest.ModelImage(t, t.Context(), &buf)
+		img, err := conversation.ImageStore(ctx).Get(ctx, ids[0])
+		require.NoError(t, err)
 		m := mockLocalModel(t, func(w http.ResponseWriter, r *http.Request) {
 			var req map[string]json.RawMessage
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
@@ -254,7 +253,6 @@ func TestLocalProxyImageAndSummaries(t *testing.T) {
 			assert.Contains(t, string(req["input"]), img.DataURL())
 			emitCompletion(w, followUpTestAnswer("Image description"))
 		})
-		ctx, ids := storetest.ModelImage(t, t.Context(), &buf)
 		reply, err := m.Complete(ctx, []conversation.Message{{Role: "user", Content: "test", ImageIDs: ids}})
 		require.NoError(t, err)
 		assert.Equal(t, "Image description", reply)

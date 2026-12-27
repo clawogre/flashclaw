@@ -28,8 +28,7 @@ import (
 func TestPrefixRecoveryLogsTheActualBudgetComparison(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
-	img, err := vision.Read(&fixture)
-	require.NoError(t, err)
+	img := storetest.ReadImage(t, &fixture)
 	parts := map[int][]vision.ModelImage{0: {img.ForModel()}}
 	input := openAIRequest{Model: "fixture-model", imageBudget: ImageRequestBudget{MaxBytes: 64}, Messages: []openAIMessage{{Role: "user"}}}
 	input.setImages(0, "fixture attachment", parts[0])
