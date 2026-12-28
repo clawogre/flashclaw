@@ -21,12 +21,12 @@ type Definition struct {
 
 var shellParameters = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["command","description"],"properties":{"command":{"type":"string","minLength":1},"description":{"type":"string","minLength":1,"maxLength":80,"description":"Briefly describe the purpose of this operation in one line. Do not include the command, output, or sensitive values."}}}`)
 
-const ExecShellName = "exec_shell"
+const ExecCommandName = "exec_command"
 
 const execShellBaseDescription = "Execute one command requested by the user or needed to complete an already authorized task. Runs with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if still running after 8 seconds. If capacity is full, the command is not started."
 
 var execShellDefinition = Definition{
-	Name:        ExecShellName,
+	Name:        ExecCommandName,
 	Description: execShellBaseDescription + " Use query_shell with the job ID.",
 	Parameters:  shellParameters,
 }

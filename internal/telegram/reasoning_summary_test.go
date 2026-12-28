@@ -381,12 +381,12 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		activity, finish := progress.reportActivity, progress.finish
 		defer finish()
-		activity("exec_shell", "step 0")
+		activity("exec_command", "step 0")
 		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		want := testProgressText(t, sent)
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
-			activity("exec_shell", detail)
+			activity("exec_command", detail)
 			want += "\n" + time.Now().In(turnprogress.BeijingLocation).Format("15:04:05") + " 🛠️ " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || testProgressText(t, edit) != want {
@@ -407,15 +407,15 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
 		detail := strings.Repeat("🙂", 71) + "x"
 		line := "08:01:00 🛠️ " + detail
-		activity("exec_shell", detail)
+		activity("exec_command", detail)
 		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		time.Sleep(time.Minute)
 		for range 25 {
-			activity("exec_shell", detail)
+			activity("exec_command", detail)
 		}
 		boundaryDetail := "x"
 		boundaryLine := "08:01:00 🛠️ " + boundaryDetail
-		activity("exec_shell", boundaryDetail) // Exactly 4096 including separator.
+		activity("exec_command", boundaryDetail) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want := "08:00:00 🛠️ " + detail + "\n" + strings.Repeat(line+"\n", 25) + boundaryLine
 		if got := testProgressText(t, full); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
@@ -423,7 +423,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		}
 		noReasoningSummaryCall(t, calls)
 		time.Sleep(time.Minute)
-		activity("exec_shell", "next step")
+		activity("exec_command", "next step")
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want = strings.Repeat(line+"\n", 25) + boundaryLine + "\n08:02:01 🛠️ next step"
@@ -533,7 +533,7 @@ func TestShellProgressShortNames(t *testing.T) {
 		{"甲乙丙丁戊己庚辛壬癸中一二三四五六七八九十", "甲乙丙丁戊己庚辛壬癸…一二三四五六七八九十"},
 	} {
 		t.Run(tc.description, func(t *testing.T) {
-			require.Equal(t, "🛠️ "+tc.description, turnprogress.ToolActivityLine("exec_shell", tc.description))
+			require.Equal(t, "🛠️ "+tc.description, turnprogress.ToolActivityLine("exec_command", tc.description))
 			short := conversation.ShellJobProgressName(tc.description)
 			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", turnprogress.ToolActivityLine("shell_handoff", short))
 			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", turnprogress.ToolActivityLine("query_shell", short))

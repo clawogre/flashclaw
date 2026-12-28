@@ -25,7 +25,7 @@ var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
 var queryShell = Definition{
 	Name:        "query_shell",
-	Description: "Get the state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from exec_shell or a shell completion event.",
+	Description: "Get the state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from " + ExecCommandName + " or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"` + generatedid.JobPattern + `"}}}`),
 }
 
@@ -220,7 +220,7 @@ func (m *BackgroundShells) WithFeishuLiveShellQuery(ctx context.Context, scope c
 		return ctx
 	}
 	def := queryShell
-	def.Description = "Get the state, exit code when available, and bounded stdout and stderr of a background shell job in this Feishu session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from exec_shell or a shell completion event."
+	def.Description = "Get the state, exit code when available, and bounded stdout and stderr of a background shell job in this Feishu session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from " + ExecCommandName + " or a shell completion event."
 	return withShellQuery(ctx, def, func(ctx context.Context, id string) (conversation.ShellJob, error) {
 		return m.queryWithStatus(ctx, scope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
 			if !authorized(ctx) {

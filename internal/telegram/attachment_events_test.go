@@ -160,7 +160,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					if req.tools["send_telegram_media"] {
 						t.Error("advertised the removed Telegram upload tool")
 					}
-					if !tc.only && (!req.tools["exec_shell"] || !req.tools["query_shell"] || !req.tools["wait_for"] || !req.tools["manage_ticker"] || !req.tools["ask_question"]) {
+					if !tc.only && (!req.tools["exec_command"] || !req.tools["query_shell"] || !req.tools["wait_for"] || !req.tools["manage_ticker"] || !req.tools["ask_question"]) {
 						t.Errorf("foreground tools changed: %v", req.tools)
 					}
 					if tc.only && tc.event == "shell" {

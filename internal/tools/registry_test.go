@@ -95,7 +95,7 @@ func TestRegistryDoesNotReportUndispatchedCalls(t *testing.T) {
 		t.Errorf("unexpected activity %q %q", name, detail)
 	})
 	for _, call := range []struct{ name, args string }{
-		{"unknown", `{}`},
+		{"exec_shell", `{"command":"printf fixture","description":"Reject the old tool name"}`},
 		{"read_file", `["fixture.txt"]`},
 		{"read_file", `{"path":true}`},
 		{"read_file", `{"path":"fixture.txt"} {}`},
@@ -151,7 +151,7 @@ func TestShellSchemaRequiresDescription(t *testing.T) {
 		}
 	}
 	for _, def := range New(t.TempDir()).Definitions() {
-		if def.Name == "exec_shell" {
+		if def.Name == "exec_command" {
 			require.NoError(t, json.Unmarshal(def.Parameters, &schema))
 			break
 		}

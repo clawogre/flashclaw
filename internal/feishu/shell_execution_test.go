@@ -32,7 +32,7 @@ func shellFixtureArgs(t *testing.T, command string) string {
 
 func offeredShell(ctx context.Context) bool {
 	bound := tools.ForTurn(ctx, nil)
-	return bound != nil && slices.ContainsFunc(bound.Definitions(), func(def tools.Definition) bool { return def.Name == "exec_shell" })
+	return bound != nil && slices.ContainsFunc(bound.Definitions(), func(def tools.Definition) bool { return def.Name == "exec_command" })
 }
 
 func TestFeishuTextShellExecution(t *testing.T) {
@@ -61,12 +61,12 @@ func TestFeishuTextShellExecution(t *testing.T) {
 					require.True(t, offeredShell(modelCtx))
 					bound := tools.ForTurn(modelCtx, nil)
 					args := shellFixtureArgs(t, `printf 'fixture stdout'; printf 'fixture stderr' >&2; exit 7`)
-					assert.JSONEq(t, `{"exit_code":7,"stdout":"fixture stdout","stderr":"fixture stderr","truncated":false}`, bound.Execute(modelCtx, "exec_shell", args).Output)
+					assert.JSONEq(t, `{"exit_code":7,"stdout":"fixture stdout","stderr":"fixture stderr","truncated":false}`, bound.Execute(modelCtx, "exec_command", args).Output)
 					args = shellFixtureArgs(t, `printf '%s' "$FLASHCLAW_SESSION_ID"`)
 					var got struct {
 						Stdout string `json:"stdout"`
 					}
-					output := bound.Execute(modelCtx, "exec_shell", args).Output
+					output := bound.Execute(modelCtx, "exec_command", args).Output
 					require.NoError(t, json.Unmarshal([]byte(output), &got))
 					require.True(t, generatedid.Valid(generatedid.Session, got.Stdout), output)
 					shellSessionID = got.Stdout
@@ -126,7 +126,7 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []string{followUp.text}, batch)
 			set := tools.ForTurn(ctx, nil)
-			output := set.Execute(ctx, "exec_shell", shellFixtureArgs(t, "exec sleep 30")).Output
+			output := set.Execute(ctx, "exec_command", shellFixtureArgs(t, "exec sleep 30")).Output
 			require.NoError(t, json.Unmarshal([]byte(output), &started))
 			require.NotEmpty(t, started.ID, output)
 			require.Equal(t, conversation.ShellRunning, started.State)
@@ -267,9 +267,9 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	model := modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
 		original = conversation.PersistedToolTurn(modelCtx, key)
 		require.Positive(t, original)
-		round, err := conversation.RecordToolRound(modelCtx, "", []conversation.ToolCall{{ID: "fixture", Name: "exec_shell", Arguments: shellFixtureArgs(t, command)}})
+		round, err := conversation.RecordToolRound(modelCtx, "", []conversation.ToolCall{{ID: "fixture", Name: "exec_command", Arguments: shellFixtureArgs(t, command)}})
 		require.NoError(t, err)
-		launch := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "exec_shell", shellFixtureArgs(t, command)).Output
+		launch := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "exec_command", shellFixtureArgs(t, command)).Output
 		require.NoError(t, json.Unmarshal([]byte(launch), &started))
 		require.NotEmpty(t, started.ID, launch)
 		assert.Equal(t, conversation.ShellRunning, started.State)
@@ -363,7 +363,7 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 			jobs.Bind(session)
 			b.scopedShells = executor
 			observed := tools.WithActivitySink(ctx, func(name, _ string) {
-				require.Equal(t, "exec_shell", name)
+				require.Equal(t, "exec_command", name)
 				switch change {
 				case "revoke":
 					b.cfg.UserOpenID = "ou_other"
@@ -376,7 +376,7 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 			boundCtx := b.bindScopedShellExecution(observed, key, scope)
 			require.True(t, offeredShell(boundCtx))
 			bound := tools.ForTurn(session.Session.WithSessionID(boundCtx), nil)
-			result := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, `printf 'should not run' > marker`))
+			result := bound.Execute(boundCtx, "exec_command", shellFixtureArgs(t, `printf 'should not run' > marker`))
 			assert.Contains(t, result.Output, `"error":`)
 			assert.NoFileExists(t, filepath.Join(workspace, "marker"))
 		})
@@ -407,7 +407,7 @@ func TestFeishuQueryShellWakesForLaneInput(t *testing.T) {
 	t.Cleanup(executor.Close)
 	b := bot{cfg: fixtureConfig, logger: zap.NewNop(), scoped: session, scopedShells: executor}
 	launchCtx := session.Session.WithSessionID(b.bindScopedShellExecution(ctx, session.Key, scope))
-	start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_shell",
+	start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_command",
 		shellFixtureArgs(t, "printf fixture; while [[ ! -f release ]]; do sleep .01; done"))
 	var job conversation.ShellJob
 	require.NoError(t, json.Unmarshal([]byte(start.Output), &job))
@@ -544,7 +544,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 			defer executor.Close()
 			b := bot{cfg: fixtureConfig, logger: zap.NewNop(), scoped: session, scopedShells: executor}
 			launchCtx := session.Session.WithSessionID(b.bindScopedShellExecution(ctx, session.Key, scope))
-			start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_shell",
+			start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_command",
 				shellFixtureArgs(t, "while [[ ! -f release ]]; do sleep .01; done"))
 			var job conversation.ShellJob
 			require.NoError(t, json.Unmarshal([]byte(start.Output), &job))

@@ -249,7 +249,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 
 		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText(tc.answer)}}, sent)
 
-		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("exec_shell", `{}`))
+		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("exec_command", `{}`))
 		checkFeishu(reqs[0], hidden...)
 		assert.Empty(t, sent)
 	}

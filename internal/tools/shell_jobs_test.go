@@ -133,7 +133,7 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 		{"over 80 Unicode characters", fmt.Sprintf(`{"command":"printf invalid > invalid","description":%q}`, strings.Repeat("构", 81)), "description must be one nonblank line"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			bad := set.Execute(turn, "exec_shell", tc.args)
+			bad := set.Execute(turn, "exec_command", tc.args)
 			require.Contains(t, bad.Output, tc.want)
 			require.Empty(t, progress)
 		})
@@ -145,10 +145,10 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 while [[ ! -e release ]]; do sleep .02; done
 printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2
 exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
-	started := shellToolCall[shellStartResult](t, turn, set, "exec_shell", ShellArgs{Command: command, Description: "构建 RPM"})
+	started := shellToolCall[shellStartResult](t, turn, set, "exec_command", ShellArgs{Command: command, Description: "构建 RPM"})
 	require.True(t, generatedid.Valid(generatedid.Job, started.ID))
 	require.Equal(t, conversation.ShellRunning, started.State)
-	require.Equal(t, []string{"exec_shell 构建 RPM", "shell_handoff 构建 RPM"}, progress)
+	require.Equal(t, []string{"exec_command 构建 RPM", "shell_handoff 构建 RPM"}, progress)
 	cancel()
 	id := map[string]string{"id": started.ID}
 	if got := set.Execute(t.Context(), "query_shell", `{}`); got.Output != `{"error":"tool call canceled"}` {
@@ -163,7 +163,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	queryCtx := shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil)
 	withoutBase := ForTurn(queryCtx, nil)
-	withNoPermission := withoutBase.Execute(ctx, "exec_shell", `{"command":"touch denied","description":"Unbound shell fixture"}`)
+	withNoPermission := withoutBase.Execute(ctx, "exec_command", `{"command":"touch denied","description":"Unbound shell fixture"}`)
 	require.Contains(t, withNoPermission.Output, "unavailable in this Telegram turn")
 	_, err = os.Stat(filepath.Join(workspace, "denied"))
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -268,7 +268,7 @@ func TestManagedShellRequiresSessionID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := ForTurn(tc.ctx, nil)
-			result := set.Execute(ctx, "exec_shell", `{"command":"touch marker","description":"Check session scope"}`)
+			result := set.Execute(ctx, "exec_command", `{"command":"touch marker","description":"Check session scope"}`)
 			require.Contains(t, result.Output, tc.want)
 			require.NoFileExists(t, filepath.Join(workspace, "marker"))
 		})
@@ -287,9 +287,9 @@ func TestExecShellShortCommands(t *testing.T) {
 			ctx := WithActivitySink(ctx, func(name, detail string) { activity = append(activity, name+" "+detail) })
 			set := ForTurn(store.sessionContext(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, func() bool { return true }), shellTestScope.Key), New(workspace))
 			args := ShellArgs{Command: fmt.Sprintf("printf out; printf err >&2; exit %d", code), Description: "Check short fixture"}
-			out := shellToolCall[map[string]any](t, ctx, set, "exec_shell", args)
+			out := shellToolCall[map[string]any](t, ctx, set, "exec_command", args)
 			require.Equal(t, map[string]any{"exit_code": float64(code), "stdout": "out", "stderr": "err", "truncated": false}, out)
-			require.Equal(t, []string{"exec_shell Check short fixture"}, activity)
+			require.Equal(t, []string{"exec_command Check short fixture"}, activity)
 			events, err := store.claimExits(ctx, shellTestScope, 2)
 			require.NoError(t, err)
 			require.Empty(t, events)
@@ -1535,7 +1535,7 @@ func TestBackgroundShellFileLogDistinguishesExecutionFromFailedPersistence(t *te
 	})
 	defer shells.Close()
 	turn := store.sessionContext(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, func() bool { return true }), shellTestScope.Key)
-	job := shellToolCall[shellStartResult](t, turn, ForTurn(turn, nil), "exec_shell", ShellArgs{
+	job := shellToolCall[shellStartResult](t, turn, ForTurn(turn, nil), "exec_command", ShellArgs{
 		Command: `while [[ ! -e release ]]; do sleep .01; done; exit 23`, Description: "Synthetic write failure",
 	})
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
@@ -1609,14 +1609,14 @@ func TestQueryShellLatestLinesOnBothChannels(t *testing.T) {
 			set := ForTurn(turn, nil)
 			var shellDescription string
 			for _, def := range set.Definitions() {
-				if def.Name == "exec_shell" {
+				if def.Name == "exec_command" {
 					shellDescription = def.Description
 				}
 			}
 			require.Contains(t, shellDescription, "requested by the user or needed to complete an already authorized task")
 			require.Contains(t, shellDescription, "query_shell")
 			require.Equal(t, feishu, strings.Contains(shellDescription, "in this Feishu session"))
-			started := shellToolCall[shellStartResult](t, turn, set, "exec_shell", ShellArgs{
+			started := shellToolCall[shellStartResult](t, turn, set, "exec_command", ShellArgs{
 				Description: "Synthetic latest lines", Command: fmt.Sprintf(`
 				while [[ ! -e stdout ]]; do sleep .02; done
 				printf '%%0*d\n已完成 92%%%%' %d 0

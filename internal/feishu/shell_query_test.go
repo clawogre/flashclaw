@@ -115,8 +115,8 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					require.NotEqual(t, -1, queryIndex)
 					assert.NotContains(t, defs[queryIndex].Description, "wait")
 					assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^(job_[A-Za-z0-9_-]{16}|[A-Z2-7]{26,})$"}}}`, string(defs[queryIndex].Parameters))
-					assert.False(t, slices.ContainsFunc(defs, func(def tools.Definition) bool { return def.Name == "exec_shell" }))
-					assert.JSONEq(t, `{"error":"unknown tool"}`, bound.Execute(modelCtx, "exec_shell", `{}`).Output)
+					assert.False(t, slices.ContainsFunc(defs, func(def tools.Definition) bool { return def.Name == "exec_command" }))
+					assert.JSONEq(t, `{"error":"unknown tool"}`, bound.Execute(modelCtx, "exec_command", `{}`).Output)
 
 					query := func(ctx context.Context, id string) string {
 						return bound.Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
