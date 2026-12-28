@@ -161,7 +161,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.Equal(t, 1, replies)
 			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobProgressName(finished.Name)+"」")
 			assert.NotContains(t, progress, finished.Stdout)
-			assert.Contains(t, progress, "❌ exec\\_shell `{}`")
+			assert.Contains(t, progress, "❌ exec\\_command `{}`")
 			badQuery := fmt.Sprintf("❌ query\\_shell `"+`{"id":%q,"scope":{}}`+"`", finished.ID)
 			assert.Contains(t, progress, badQuery)
 			assert.Contains(t, progress, fmt.Sprintf("❌ query\\_shell `"+`{"id":%q}`+"`", badID))
