@@ -722,7 +722,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
-	body, err := encode(input.encode)
+	body, err := encode(func() ([]byte, error) { return input.encode() })
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +794,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		(*imageParts)[index] = urls
 	}
 	if len(retrieved) != 0 && terminal == nil {
-		body, err = encode(input.encode)
+		body, err = encode(func() ([]byte, error) { return input.encode() })
 		if err != nil {
 			return nil, err
 		}

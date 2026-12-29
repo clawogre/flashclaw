@@ -87,8 +87,8 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	const limit = 2 << 20
-	m.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit})
+	const wireLimit = 2 << 20
+	m.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: wireLimit})
 	session := conversation.New(m, bound, key)
 
 	for _, failure := range []string{"encoded batch too large", "revoked before commit"} {
@@ -100,7 +100,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 				}
 				if failure == "encoded batch too large" {
 					// The base history fits. The real encoder rejects its appended input.
-					return input + strings.Repeat("x", limit), commit, nil
+					return input + strings.Repeat("x", wireLimit), commit, nil
 				}
 				return input, func(ctx context.Context) (int64, error) {
 					authorized = false

@@ -795,13 +795,11 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 }
 
 func TestShellCompletionProviderRequestBudget(t *testing.T) {
-	for _, backend := range []struct {
-		name  string
-		limit int
-	}{{"openai", 1 << 20}, {"codex", 2 << 20}} {
-		t.Run(backend.name, func(t *testing.T) {
+	const limit = 1 << 20
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
 			const text = "Check request headroom"
-			ctx, requests, provider := tickerTestModelWithPrompt(t, backend.name, "")
+			ctx, requests, provider := tickerTestModelWithPrompt(t, backend, "")
 			done := make(chan error, 1)
 			go func() {
 				_, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: text}})
@@ -816,8 +814,8 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 				want int
 			}{{"no event fits", 96, 0}, {"bounded claim", 640, 1}} {
 				t.Run(tc.name, func(t *testing.T) {
-					prompt := strings.Repeat("x", backend.limit-base.bytes-tc.room)
-					ctx, requests, provider := tickerTestModelWithPrompt(t, backend.name, prompt)
+					prompt := strings.Repeat("x", limit-base.bytes-tc.room)
+					ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, prompt, limit)
 					lane := openTestLane(t, tickerTestKey)
 					var jobs sqlite.ChannelJobs
 					jobs.Bind(lane.ChannelSession)
@@ -850,8 +848,8 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 						t.Fatal(ctx.Err())
 					}
 					checkLiveShellEvents(t, req, want[:tc.want]...)
-					if req.bytes > backend.limit {
-						t.Fatalf("sent %d bytes, request limit %d", req.bytes, backend.limit)
+					if req.bytes > limit {
+						t.Fatalf("sent %d bytes, request limit %d", req.bytes, limit)
 					}
 					req.reply <- tickerTestResponse{text: "Budget checked"}
 					require.NoError(t, waitTicker(t, ctx, done))
