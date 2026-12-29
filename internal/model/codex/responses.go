@@ -422,15 +422,18 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			imageParts[len(input)] = urls
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
+		apply := func(result model.WireToolResult) {
+			outputs[result.Position]["output"] = result.Output
+		}
+		larger, saved := model.ApplyShortWireToolResults(bounded, apply)
 		if len(retrieved) != 0 {
 			reserved, err = recoverRoom(encode)
 			if err != nil {
 				return "", err
 			}
+			saved = 0 // Re-encoding already accounted for the short results.
 		}
-		model.FitWireToolResults(m.imageBudget.Limit()-len(reserved), bounded, func(result model.WireToolResult) {
-			outputs[result.Position]["output"] = result.Output
-		})
+		model.FitWireToolResults(m.imageBudget.Limit()-len(reserved)+saved, larger, apply)
 	}
 	return "", ctx.Err()
 }

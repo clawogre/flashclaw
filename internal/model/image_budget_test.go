@@ -39,8 +39,10 @@ func TestFitWireToolResults(t *testing.T) {
 			results = append(results, WireToolResult{Position: i, Extra: delta})
 		}
 		var applied []int
-		FitWireToolResults(0, results, func(result WireToolResult) { applied = append(applied, result.Position) })
-		require.Equal(t, tc.want, applied)
+		apply := func(result WireToolResult) { applied = append(applied, result.Position) }
+		larger, saved := ApplyShortWireToolResults(results, apply)
+		FitWireToolResults(saved, larger, apply)
+		require.ElementsMatch(t, tc.want, applied)
 	}
 }
 

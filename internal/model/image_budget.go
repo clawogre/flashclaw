@@ -65,15 +65,27 @@ type WireToolResult struct {
 	Extra    int // Encoded byte delta relative to the placeholder.
 }
 
-// FitWireToolResults credits all shorter results before fitting larger ones in call order.
-func FitWireToolResults(remaining int, results []WireToolResult, apply func(WireToolResult)) {
+// ApplyShortWireToolResults replaces placeholders that need no extra bytes.
+// It returns the remaining candidates in call order and the bytes saved.
+func ApplyShortWireToolResults(results []WireToolResult, apply func(WireToolResult)) (larger []WireToolResult, saved int) {
+	larger = results[:0]
 	for _, result := range results {
-		remaining -= min(0, result.Extra)
+		if result.Extra > 0 {
+			larger = append(larger, result)
+		} else {
+			apply(result)
+			saved -= result.Extra
+		}
 	}
-	for _, result := range results {
+	return larger, saved
+}
+
+// FitWireToolResults spends remaining wire bytes in call order.
+func FitWireToolResults(remaining int, larger []WireToolResult, apply func(WireToolResult)) {
+	for _, result := range larger {
 		if result.Extra <= remaining {
 			apply(result)
-			remaining -= max(0, result.Extra)
+			remaining -= result.Extra
 		}
 	}
 }

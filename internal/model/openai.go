@@ -789,16 +789,19 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		input.setImages(index, image.Label(), urls)
 		(*imageParts)[index] = urls
 	}
+	apply := func(result WireToolResult) {
+		input.Messages[firstResult+result.Position].Content = &result.Output
+	}
+	larger, saved := ApplyShortWireToolResults(bounded, apply)
 	if len(retrieved) != 0 && terminal == nil {
 		body, err = encode(func() ([]byte, error) { return input.encode() })
 		if err != nil {
 			return nil, err
 		}
 		firstResult = len(input.Messages) - len(retrieved) - len(calls)
+		saved = 0 // Re-encoding already accounted for the short results.
 	}
-	FitWireToolResults(input.wireLimit()-len(body), bounded, func(result WireToolResult) {
-		input.Messages[firstResult+result.Position].Content = &result.Output
-	})
+	FitWireToolResults(input.wireLimit()-len(body)+saved, larger, apply)
 	return terminal, nil
 }
 

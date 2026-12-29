@@ -285,7 +285,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			var calls, size, toolOnCall, wireImageCount int
-			var reject, reportVision, failLookup bool
+			var reject, reportVision, failLookup, shortPeer bool
 			var progress []string
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core)
@@ -319,10 +319,18 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 						if reportVision {
 							responseEvent(w, map[string]any{"type": "reasoning", "id": "first", "summary": []map[string]string{{"type": "summary_text", "text": "before image tool"}}}, functionCall("lookup", "get_image", args))
 						} else {
-							emitCompletion(w, functionCall("lookup", "get_image", args))
+							batch := []map[string]any{functionCall("lookup", "get_image", args)}
+							if shortPeer {
+								batch = append(batch, functionCall("wait", "wait_for", `{}`))
+							}
+							emitCompletion(w, batch...)
 						}
 					} else {
-						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args); err != nil {
+						var peer string
+						if shortPeer {
+							peer = `,{"id":"wait","type":"function","function":{"name":"wait_for","arguments":"{}"}}`
+						}
+						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}%s]},"finish_reason":"tool_calls"}]}`, args, peer); err != nil {
 							t.Errorf("write fixture response: %v", err)
 						}
 					}
@@ -330,6 +338,10 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				}
 				if failLookup {
 					assert.Contains(t, string(data), "invalid image ID")
+				}
+				if shortPeer {
+					assert.Contains(t, string(data), `"{\"reason\":\"command\"}"`)
+					assert.Contains(t, string(data), "data:image/png;base64,")
 				}
 				if backend == "codex" {
 					if reportVision {
@@ -425,10 +437,13 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					assert.Equal(t, []string{"before image tool", "get_image", "after image tool\nsecond line"}, progress)
 				})
 			}
-			t.Run("continuation", func(t *testing.T) {
+			t.Run("image and short result at continuation limit", func(t *testing.T) {
+				shortPeer = true
+				defer func() { shortPeer = false }()
+				ctx := tools.WithTelegramWait(summaryCtx, func(context.Context) tools.WaitReason { return tools.WaitCommand })
 				call := func() error {
 					toolOnCall = calls + 1
-					_, err := provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: "Retrieve the fixture."}})
+					_, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "Retrieve the fixture."}})
 					return err
 				}
 				setLimit(0)
