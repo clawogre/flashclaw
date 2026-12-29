@@ -34,7 +34,6 @@ func (r protocolReason) Unwrap() error { return ErrProtocol }
 
 const (
 	toolCallsDisabled     protocolReason = "tool_calls_disabled"
-	toolUnavailable       protocolReason = "tool_unavailable"
 	toolCallInvalid       protocolReason = "tool_call_invalid"
 	toolCallDuplicate     protocolReason = "tool_call_duplicate"
 	sseExpectedStream     protocolReason = "sse_expected_stream"

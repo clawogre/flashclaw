@@ -293,8 +293,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				if err != nil {
 					return err
 				}
-				// Validate the entire batch before the first Execute, including
-				// IDs from prior rounds and functions we did not advertise.
+				// Validate the entire batch envelope and IDs before any dispatch.
 				for i, call := range calls {
 					if choice.gemini != nil {
 						geminiSequence++
@@ -329,7 +328,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
-			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
+			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, allowed, choice, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
@@ -502,7 +501,7 @@ func openAIHistoryCalls(calls []openAIToolCall) []conversation.ToolCall {
 func (c openAIToolCall) valid(allowed map[string]bool) bool {
 	args := strings.TrimSpace(c.Function.Arguments)
 	return c.ID != "" && strings.TrimSpace(c.ID) == c.ID &&
-		c.Type == "function" && allowed[c.Function.Name] &&
+		c.Type == "function" && (allowed[c.Function.Name] || tools.ValidFunctionName(c.Function.Name)) &&
 		strings.HasPrefix(args, "{") && json.Valid([]byte(c.Function.Arguments))
 }
 
@@ -709,7 +708,7 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) (*tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, allowed map[string]bool, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) (*tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
@@ -727,7 +726,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
-		return turnTools.IsTerminal(call.Function.Name)
+		return allowed[call.Function.Name] && turnTools.IsTerminal(call.Function.Name)
 	})
 	var skippedForTerminal string
 	if terminalIndex >= 0 {
@@ -786,7 +785,12 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "context_ended")
 			return nil, err
 		}
-		result := turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+		var result tools.TurnResult
+		if allowed[historyCalls[i].Name] {
+			result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+		} else {
+			result = tools.UnadvertisedCall(ctx, historyCalls[i], i)
+		}
 		if err := record(i, result.Output); err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
 			return nil, err

@@ -356,7 +356,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 		}
 		terminalIndex := slices.IndexFunc(calls, func(call responseItem) bool {
-			return turnTools.IsTerminal(call.Name)
+			return known[call.Name] && turnTools.IsTerminal(call.Name)
 		})
 		var skippedForTerminal string
 		if terminalIndex >= 0 {
@@ -372,7 +372,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			output := skippedForTerminal
 			var result tools.TurnResult
 			if terminalIndex < 0 || i == terminalIndex {
-				result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+				if known[historyCalls[i].Name] {
+					result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+				} else {
+					result = tools.UnadvertisedCall(ctx, historyCalls[i], i)
+				}
 				output, terminal = result.Output, result.Terminal
 			} else {
 				conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
@@ -433,16 +437,13 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 		return reject(calls[0], toolCallsDisabled)
 	}
 	for _, call := range calls {
-		if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || strings.TrimSpace(call.Name) == "" ||
+		if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || (!known[call.Name] && !tools.ValidFunctionName(call.Name)) ||
 			call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
 			!json.Valid([]byte(*call.Arguments)) || (call.Status != "" && call.Status != "completed") {
 			return reject(call, toolCallInvalid)
 		}
 		if seen[call.CallID] {
 			return reject(call, toolCallDuplicate)
-		}
-		if !known[call.Name] {
-			return reject(call, toolUnavailable)
 		}
 		seen[call.CallID] = true
 	}

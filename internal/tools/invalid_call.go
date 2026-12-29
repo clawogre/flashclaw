@@ -26,6 +26,26 @@ func ReportInvalidToolCall(ctx context.Context, name, arguments string) {
 	}
 }
 
+// ValidFunctionName checks that an unadvertised name can be echoed on the wire.
+func ValidFunctionName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// UnadvertisedCall returns a tool result without invoking an executor.
+func UnadvertisedCall(ctx context.Context, call conversation.ToolCall, position int) TurnResult {
+	ReportInvalidToolCall(ctx, call.Name, call.Arguments)
+	conversation.LogToolExecution(ctx, call, position, "skipped", "tool_unavailable")
+	return TurnResult{Output: `{"error":"tool is not available in this turn; choose a tool from the current list"}`}
+}
+
 func withInvalidArgumentsReporter(ctx context.Context, report func()) context.Context {
 	return context.WithValue(ctx, invalidArgumentsReporterKey{}, report)
 }

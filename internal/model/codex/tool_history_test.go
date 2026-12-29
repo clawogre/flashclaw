@@ -59,7 +59,6 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 		call  map[string]any
 		err   error
 	}{
-		{"reject unknown tool", functionCall("unknown", "removed_tool", "{}"), toolUnavailable},
 		{"reject malformed arguments", functionCall("malformed", "read_file", "{invalid"), toolCallInvalid},
 		{"reject duplicate ID", functionCall("candidate", "read_file", "{}"), toolCallDuplicate},
 	}
@@ -106,7 +105,7 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 		case 5:
 			emitCompletion(w, followUpTestAnswer("A question to narrow the request."),
 				functionCall("before", "read_file", "{}"), functionCall("question", "ask_question", question), functionCall("after", "read_file", "{}"))
-		case 6, 7, 8:
+		case 6, 7:
 			emitCompletion(w, functionCall("candidate", "read_file", "{}"), rejected[requests-6].call)
 		case compactionRequest - 1, compactionRequest + 1:
 			emitCompletion(w, followUpTestAnswer("new answer"))

@@ -126,6 +126,9 @@ func invoke[T any](ctx context.Context, args string, run func(T) (any, error)) s
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF {
 		reportInvalidArguments(ctx)
+		if mismatch, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && mismatch.Field != "" {
+			return resultJSON(nil, errors.New("invalid tool arguments: wrong type for "+mismatch.Field+"; use the tool schema"))
+		}
 		return resultJSON(nil, badArgs)
 	}
 	value, err := run(input)

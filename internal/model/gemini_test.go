@@ -311,12 +311,12 @@ func TestGeminiRejectsUnsafeToolBatches(t *testing.T) {
 		{"missing signature", "", "STOP"},
 		{"unsuccessful finish", `,"thoughtSignature":"YQ=="`, "MAX_TOKENS"},
 		{"truncated stream", `,"thoughtSignature":"YQ=="`, ""},
-		{"unknown tool", `,"thoughtSignature":"YQ=="`, "STOP"},
+		{"invalid function name", `,"thoughtSignature":"YQ=="`, "STOP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := "lookup"
-			if tc.name == "unknown tool" {
-				name = "unavailable"
+			if tc.name == "invalid function name" {
+				name = "invalid name"
 			}
 			g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
