@@ -174,6 +174,28 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 	}
 }
 
+func TestOpenAIRecoversUnadvertisedCallWithNoTools(t *testing.T) {
+	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		assert.Empty(t, req.Tools)
+		if i == 0 {
+			return fakeOpenAIBatch(fakeOpenAICall("lookup", `{}`))
+		}
+		if assert.Len(t, req.Messages, 4) {
+			result := req.Messages[3]
+			assert.Equal(t, "tool", result.Role)
+			assert.Equal(t, "lookup", result.ToolCallID)
+			if assert.NotNil(t, result.Content) {
+				assert.Contains(t, *result.Content, "tool is not available in this turn")
+			}
+		}
+		return finalOpenAIResponse
+	})
+	got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+	require.NoError(t, err)
+	assert.Equal(t, "plain answer", got)
+	assert.EqualValues(t, 2, requests.Load())
+}
+
 func TestOpenAIMalformedToolBatchDoesNotExecute(t *testing.T) {
 	valid := fakeOpenAICall("call_1", `{"secret":"private-argument-marker"}`)
 	other := fakeOpenAICall("call_2", `{}`)

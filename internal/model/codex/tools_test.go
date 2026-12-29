@@ -134,9 +134,6 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 		{"malformed arguments", "tool_call_invalid", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("ok", "read_file", "{}"), functionCall("bad", "read_file", "[1]"))
 		}},
-		{"tools disabled", "tool_calls_disabled", func(w http.ResponseWriter, _ *http.Request) {
-			emitCompletion(w, functionCall("one", "read_file", "{}"))
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -148,9 +145,7 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 				}
 			})
 			runner := &countTool{}
-			if tc.reason != "tool_calls_disabled" {
-				m.tools = runner
-			}
+			m.tools = runner
 			got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "Use a tool."}})
 			if got != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("outer: %w", err)) != tc.reason ||
 				strings.Contains(err.Error(), "private_tool_name") || runner.invocations.Load() != 0 || requests.Load() != 1 {

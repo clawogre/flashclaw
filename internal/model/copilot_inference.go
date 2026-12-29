@@ -205,7 +205,7 @@ func (c *copilotInference) messagesRequest(request copilotObject, r openAIReques
 	return request
 }
 
-func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, operation, name string, imageCount int, fromTool bool,
+func (c *copilotInference) chat(ctx context.Context, body []byte, operation, name string, imageCount int, fromTool bool,
 	validate func(openAIChoice) error) (result openAIChoice, err error) {
 	if imageCount != 0 && !c.vision {
 		return openAIChoice{}, &ImageInputUnsupportedError{Summary: operation != "model.complete"}
@@ -313,12 +313,6 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		if copilotValueContains(args, c.token, false) {
 			return openAIChoice{}, errInvalidOpenAIToolCall
 		}
-	}
-	if len(calls) != 0 && !strict {
-		if operation == "model.complete" && !conversation.IsIncognito(ctx) {
-			tools.ReportInvalidToolCall(ctx, calls[0].Function.Name, calls[0].Function.Arguments)
-		}
-		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	if strings.Contains(choice.Message.Content, c.token) {
 		return openAIChoice{}, errCopilotStream

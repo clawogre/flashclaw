@@ -270,6 +270,49 @@ func TestCodexSessionFallbackDisablesShellForTurn(t *testing.T) {
 	}
 }
 
+func TestCodexRecoversUnadvertisedCallWithNoTools(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unavailable session=%t", fallback), func(t *testing.T) {
+			posts := 0
+			m := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Tools []tools.Definition
+					Input []struct {
+						Type, Output string
+						CallID       string `json:"call_id"`
+					}
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				require.Empty(t, body.Tools)
+				posts++
+				if posts == 1 {
+					emitCompletion(w, functionCall("lookup", "read_file", `{}`))
+					return
+				}
+				outputs := make(map[string]string)
+				for _, item := range body.Input {
+					if item.Type == "function_call_output" {
+						outputs[item.CallID] = item.Output
+					}
+				}
+				require.Len(t, outputs, 1)
+				require.Contains(t, outputs["lookup"], "tool is not available in this turn")
+				emitCompletion(w, followUpTestAnswer("finished"))
+			})
+			key := conversation.Key{ChatID: 42}
+			_, channels := storetest.Open(t, t.TempDir())
+			var store conversation.ContextStore = storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+			if fallback {
+				store = unavailableSessionStore{store}
+			}
+			got, err := conversation.New(m, store, key).Reply(t.Context(), "fixture")
+			require.NoError(t, err)
+			require.Equal(t, "finished", got)
+			require.Equal(t, 2, posts)
+		})
+	}
+}
+
 func TestCodexSessionIDAcrossConversations(t *testing.T) {
 	type request struct {
 		sessionID, cacheKey string

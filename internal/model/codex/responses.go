@@ -433,9 +433,6 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 	reject := func(call responseItem, cause protocolReason) error {
 		return &invalidResponseToolCall{call, cause}
 	}
-	if len(calls) != 0 && len(known) == 0 {
-		return reject(calls[0], toolCallsDisabled)
-	}
 	for _, call := range calls {
 		if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || (!known[call.Name] && !tools.ValidFunctionName(call.Name)) ||
 			call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||

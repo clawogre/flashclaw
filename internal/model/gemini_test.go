@@ -161,7 +161,7 @@ func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {
 
 	_, err := g.catalogPage(t.Context(), "")
 	require.NoError(t, err)
-	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash", 0,
+	_, err = g.chat(t.Context(), []byte(`{}`), "model.complete", "gemini-2.5-flash", 0,
 		func(openAIChoice) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, observed, 2)

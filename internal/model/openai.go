@@ -286,32 +286,29 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		choice, err := p.chat(conversation.InputTransport(ctx), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
-			if enabled {
-				calls, err = choice.toolCallsReporting(func(name, args string) {
-					tools.ReportInvalidToolCall(ctx, name, args)
-				})
-				if err != nil {
+			calls, err = choice.toolCallsReporting(func(name, args string) {
+				tools.ReportInvalidToolCall(ctx, name, args)
+			})
+			if err != nil {
+				// Keep compatibility for text-only replies with a malformed optional
+				// field, but never accept a malformed or incomplete tool batch.
+				finish := string(choice.FinishReason)
+				if enabled || choice.Message.Role != "assistant" || strings.TrimSpace(choice.Message.Content) == "" || (finish != "" && finish != `"stop"`) {
 					return err
 				}
-				// Validate the entire batch envelope and IDs before any dispatch.
-				for i, call := range calls {
-					if choice.gemini != nil {
-						geminiSequence++
-						call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
-						calls[i].ID = call.ID
-					}
-					if used[call.ID] || !call.valid(allowed) {
-						tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
-						return errInvalidOpenAIToolCall
-					}
-					used[call.ID] = true
+			}
+			// Validate the entire batch envelope and IDs before any dispatch.
+			for i, call := range calls {
+				if choice.gemini != nil {
+					geminiSequence++
+					call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
+					calls[i].ID = call.ID
 				}
-			} else if !conversation.IsIncognito(ctx) && choice.Message.Role == "assistant" {
-				// Preserve the text-only protocol: observe unexpected calls
-				// without accepting them, executing them, or failing a reply.
-				if unexpected, parseErr := choice.toolCalls(); parseErr == nil && len(unexpected) != 0 {
-					tools.ReportInvalidToolCall(ctx, unexpected[0].Function.Name, unexpected[0].Function.Arguments)
+				if used[call.ID] || !call.valid(allowed) {
+					tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
+					return errInvalidOpenAIToolCall
 				}
+				used[call.ID] = true
 			}
 			if len(calls) == 0 && strings.TrimSpace(choice.Message.Content) == "" {
 				return errors.New("model returned no text")
@@ -846,11 +843,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if p.gemini != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.gemini.chat(ctx, body, strict, operation, p.name, imageCount, validate)
+		return p.gemini.chat(ctx, body, operation, p.name, imageCount, validate)
 	}
 	if p.copilotInference != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.copilotInference.chat(ctx, body, strict, operation, p.name, imageCount, fromTool, validate)
+		return p.copilotInference.chat(ctx, body, operation, p.name, imageCount, fromTool, validate)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {

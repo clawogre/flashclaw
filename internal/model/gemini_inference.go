@@ -170,7 +170,7 @@ var (
 	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
 )
 
-func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, name string, imageCount int,
+func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, imageCount int,
 	validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, "google-gemini", operation, name, nil)
@@ -240,13 +240,6 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	}
 	if err != nil {
 		return choice, err
-	}
-	if len(choice.gemini.calls) > 0 && !strict {
-		if operation == "model.complete" {
-			call := choice.gemini.calls[0]
-			tools.ReportInvalidToolCall(ctx, call.Name, string(call.Args))
-		}
-		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
 	phase = "validate_response"
 	if err := validate(choice); err != nil {

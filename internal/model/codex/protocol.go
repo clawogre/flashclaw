@@ -33,7 +33,6 @@ func (r protocolReason) Error() string { return ErrProtocol.Error() + ": " + str
 func (r protocolReason) Unwrap() error { return ErrProtocol }
 
 const (
-	toolCallsDisabled     protocolReason = "tool_calls_disabled"
 	toolCallInvalid       protocolReason = "tool_call_invalid"
 	toolCallDuplicate     protocolReason = "tool_call_duplicate"
 	sseExpectedStream     protocolReason = "sse_expected_stream"
