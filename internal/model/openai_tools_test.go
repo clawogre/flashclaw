@@ -304,22 +304,23 @@ func TestOpenAIToolRequestAndResponseSizeCaps(t *testing.T) {
 }
 
 func TestOpenAIToolPreflightDoesNotBorrowBudgetForUnadvertisedImageTool(t *testing.T) {
-	stub := new(openAIToolStub)
-	ctx := t.Context()
-	input := openAIRequest{Model: "fixture", imageBudget: ImageRequestBudget{MaxBytes: 2048},
-		Messages: []openAIMessage{textMessage("user", "fixture")},
-		Tools:    []openAITool{{Type: "function", Function: stub.Definitions()[0]}},
-	}
-	_, err := input.encode()
-	require.NoError(t, err)
 	calls := []openAIToolCall{fakeOpenAICall("first", `{}`), fakeOpenAICall("lookup_image", `{"id":"`+strings.Repeat("<", 512)+`"}`)}
 	calls[1].Function.Name = conversation.ImageRetrievalTool
-	// The protocol validator handles unadvertised tools separately. Even if
-	// such a call reaches preflight, its name cannot change the wire budget.
-	_, err = appendToolRound(ctx, tools.ForTurn(ctx, stub), &input, "", calls, openAIChoice{},
-		new(conversation.ToolCallIDs), nil, func(encode func() ([]byte, error)) ([]byte, error) { return encode() })
-	require.ErrorIs(t, err, ErrChatRequestTooLarge)
-	require.Empty(t, stub.calls)
+	p, posts := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		assert.Zero(t, i, "over-budget batch must not produce a continuation")
+		assert.Len(t, req.Tools, 1)
+		return fakeOpenAIBatch(calls...)
+	})
+	stub := new(openAIToolStub)
+	p.tools = stub
+	p.WithImageRequestBudget(ImageRequestBudget{MaxBytes: 2048})
+	_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+	// A rejected function name can stop this earlier. If it reaches result
+	// preflight, its name must not make the over-budget batch executable.
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, errInvalidOpenAIToolCall) || errors.Is(err, ErrChatRequestTooLarge), "%v", err)
+	assert.Empty(t, stub.calls)
+	assert.EqualValues(t, 1, posts.Load())
 }
 
 func TestOpenAIChatDefaultAdmitsLargeTextWithOrWithoutTools(t *testing.T) {
