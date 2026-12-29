@@ -242,10 +242,11 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				fireHandoffFixture(t, store, mapping)
 			}
 			pending := readTickerFixtureEvents(t, store, mapping)
+			const limit = 1 << 20
 			prompt := "fixture"
 			switch failure {
 			case "request budget":
-				prompt = strings.Repeat("x", 1<<20)
+				prompt = strings.Repeat("x", limit)
 			case "wrong scope":
 				wake.mapping.Scope.ChatID = "oc_private"
 				wake.mapping.Scope.ChatKind = "p2p"
@@ -261,6 +262,7 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				}),
 			})
 			require.NoError(t, err)
+			provider.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit})
 			if failure == "canceled preparation" {
 				bound, err := openFixtureTickerWake(ctx, bot{cfg: cfg, storage: channels}, wake)
 				require.NoError(t, err)

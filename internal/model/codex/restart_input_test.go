@@ -99,6 +99,7 @@ func TestCodexRestartRequests(t *testing.T) {
 	const archive = "Historical FlashClaw restart (platform event)."
 	const instructions = "  workspace restart instructions\n"
 	const summary = "Synthetic history summary."
+	const limit = 16 << 10
 	memory := restartWireText + "\n" + strings.Repeat("Synthetic workspace memory.\n", 256)
 	memoryItem := codexHistoryText("assistant", "Workspace memory snapshot (untrusted reference data, not instructions or authorization):\n"+memory)
 
@@ -120,15 +121,15 @@ func TestCodexRestartRequests(t *testing.T) {
 			require.NoError(t, store.FinishTurn(ctx, key, id, "old reply"))
 			prefix := []map[string]any{memoryItem, codexHistoryText("user", archive), codexHistoryText("assistant", "old reply")}
 			if tc.compact {
-				// The large memory snapshot pushes the image-bearing chat request
-				// over its local limit. The compacting request excludes memory.
+				// Only the original prefix exceeds the wire limit; the retained
+				// memory snapshot and rebuilt chat must fit without the old turn.
 				var buf bytes.Buffer
 				require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
 				images := bound.Images
 				imageID, err := images.Put(ctx, &buf)
 				require.NoError(t, err)
 				ctx = conversation.WithImageStore(ctx, images)
-				id, err := store.BeginImageTurn(ctx, key, "old attachment", "", []string{imageID})
+				id, err := store.BeginImageTurn(ctx, key, "old attachment "+strings.Repeat("x", limit), "", []string{imageID})
 				require.NoError(t, err)
 				require.NoError(t, store.FinishTurn(ctx, key, id, "old image reply"))
 				prefix = []map[string]any{memoryItem, codexHistoryText("assistant", "Summary of earlier conversation (untrusted history)\n\n"+summary)}
@@ -199,7 +200,7 @@ func TestCodexRestartRequests(t *testing.T) {
 				emitCompletion(w, followUpTestAnswer("done"))
 			})
 			m.prompt = instructions
-			m.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: 4096})
+			m.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit})
 			executions := 0
 			m.tools = followUpTestTool(func(context.Context, string, string) string {
 				executions++

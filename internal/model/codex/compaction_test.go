@@ -96,7 +96,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inputText := transcript
 			if tc.largeInput {
-				inputText = `{"existing_daily":"` + strings.Repeat("x", maxCodexRequestBytes) + `","existing":"kept tail"}`
+				inputText = `{"existing_daily":"` + strings.Repeat("x", 2<<20) + `","existing":"kept tail"}`
 			}
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)

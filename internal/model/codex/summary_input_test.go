@@ -220,7 +220,8 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 		SummarizeDailyMemory(context.Context, string, []string) (string, error)
 	}
 	var provider summaryProvider
-	budget := model.ImageRequestBudget{MaxBytes: 1024}
+	// The full summary input exceeds the chat cap, but the refreshed chat fits.
+	budget := model.ImageRequestBudget{MaxBytes: 16 << 10}
 	if backend == "codex" {
 		p := syntheticCodex(t, false, handler)
 		p.name = "fixture-unknown-model"

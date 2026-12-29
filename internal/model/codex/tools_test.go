@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
 )
 
@@ -225,23 +226,55 @@ func TestCodexStopsToolRoundsOnError(t *testing.T) {
 	})
 }
 
-func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
-	var requests atomic.Int32
-	m := fixtureModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) != 1 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		emitCompletion(w, functionCall("one", "read_file", "{}"))
-	})
-	executions := 0
-	m.tools = followUpTestTool(func(context.Context, string, string) string {
-		executions++
-		return strings.Repeat("x", 2<<20)
-	})
-	got, err := summaryTestComplete(t.Context(), m)
-	if got != "" || !errors.Is(err, errCodexRequestTooLarge) || executions != 1 || requests.Load() != 1 {
-		t.Fatalf("completion = %q, %v; executions = %d, requests = %d", got, err, executions, requests.Load())
+func TestCodexToolContinuationRequestBudget(t *testing.T) {
+	const oldLimit = 2 << 20
+	for _, tc := range []struct {
+		name       string
+		limit      int
+		arguments  string
+		wantOutput string
+	}{
+		{name: "default admits large result", arguments: `{}`, wantOutput: strings.Repeat("x", oldLimit)},
+		{name: "fallback fits configured limit", limit: 2048, arguments: `{}`, wantOutput: model.ToolResultOverflow},
+		{name: "preflight rejects batch before dispatch", limit: 2048, arguments: `{"q":"` + strings.Repeat("<", 512) + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+				switch requests.Add(1) {
+				case 1:
+					emitCompletion(w, functionCall("first", "read_file", "{}"), functionCall("one", "read_file", tc.arguments))
+				case 2:
+					var req struct{ Input []map[string]any }
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Input) != 5 || req.Input[4]["output"] != tc.wantOutput {
+						t.Error("wrong continuation output")
+					}
+					emitCompletion(w, followUpTestAnswer("done"))
+				default:
+					t.Error("unexpected request")
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}).WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: tc.limit})
+			executions := 0
+			m.tools = followUpTestTool(func(context.Context, string, string) string {
+				executions++
+				if executions == 1 {
+					return "first result"
+				}
+				return strings.Repeat("x", oldLimit)
+			})
+			got, err := summaryTestComplete(t.Context(), m)
+			if tc.wantOutput == "" {
+				require.ErrorIs(t, err, model.ErrChatRequestTooLarge)
+				require.Zero(t, executions)
+				require.EqualValues(t, 1, requests.Load())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "done", got)
+			require.Equal(t, 2, executions)
+			require.EqualValues(t, 2, requests.Load())
+		})
 	}
 }
 

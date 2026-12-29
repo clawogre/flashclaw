@@ -1,6 +1,8 @@
 package model
 
 import (
+	"errors"
+
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
@@ -17,7 +19,9 @@ type LocalImageRequestOverflow struct{}
 
 func (*LocalImageRequestOverflow) Error() string { return "model image request exceeds size limit" }
 
-// ImageRequestBudget applies only to requests with native image parts.
+var ErrChatRequestTooLarge = errors.New("model chat request exceeds size limit")
+
+// ImageRequestBudget carries the shared chat wire limit and image-specific settings.
 type ImageRequestBudget struct {
 	ChatTokenBudget            int64
 	MaxBytes                   int
@@ -37,6 +41,41 @@ func (b ImageRequestBudget) Check(size int) error {
 		return &conversation.RequestBudgetExceeded{Cause: &LocalImageRequestOverflow{}, Check: "image_request_wire", Unit: "bytes", Value: int64(size), Limit: int64(limit)}
 	}
 	return nil
+}
+
+// CheckChat applies the same byte limit to all chat requests. Image overflow
+// retains its diagnostic type so existing image-history recovery can handle it.
+func (b ImageRequestBudget) CheckChat(size int, hasImages bool) error {
+	if hasImages {
+		return b.Check(size)
+	}
+	if limit := b.Limit(); size > limit {
+		return &conversation.RequestBudgetExceeded{Cause: ErrChatRequestTooLarge, Check: "chat_request_wire", Unit: "bytes", Value: int64(size), Limit: int64(limit)}
+	}
+	return nil
+}
+
+// ToolResultOverflow is the bounded wire substitute; the original stays in history.
+const ToolResultOverflow = `{"error":"tool result exceeds size limit"}`
+
+// WireToolResult is an eligible replacement for a reserved result placeholder.
+type WireToolResult struct {
+	Position int
+	Output   string
+	Extra    int // Encoded byte delta relative to the placeholder.
+}
+
+// FitWireToolResults credits all shorter results before fitting larger ones in call order.
+func FitWireToolResults(remaining int, results []WireToolResult, apply func(WireToolResult)) {
+	for _, result := range results {
+		remaining -= min(0, result.Extra)
+	}
+	for _, result := range results {
+		if result.Extra <= remaining {
+			apply(result)
+			remaining -= max(0, result.Extra)
+		}
+	}
 }
 
 // WarnOutbound reports a large image POST at the transport boundary.
