@@ -39,8 +39,8 @@ func queueIncognitoAdmissionNotice(ctx context.Context, outbox *telegramOutbox, 
 	})
 }
 
-func sendIncognitoMenu(ctx context.Context, b *bot.Bot, k conversation.Key, menu sqlite.IncognitoMenu) error {
-	msg, err := sendTelegram(ctx, k.ChatID, outboxSendText, 5*time.Second, b.SendMessage, &bot.SendMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.Heading, ReplyMarkup: incognitoMarkup(menu, 0)})
+func sendIncognitoMenu(ctx context.Context, b *bot.Bot, k conversation.Key, menu sqlite.IncognitoMenu, info string) error {
+	msg, err := sendTelegram(ctx, k.ChatID, outboxSendText, 5*time.Second, b.SendMessage, &bot.SendMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: promptmenu.Heading + info, ReplyMarkup: incognitoMarkup(menu, 0)})
 	if err != nil {
 		return err
 	}

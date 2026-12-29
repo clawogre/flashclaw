@@ -957,9 +957,9 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				tickers.display.noteMessage(item.messageID)
 			}
 			if item.command != "" {
-				var selector incognitoReset
+				selector := contextReset{source: modelMenu.source, store: modelMenu.store}
 				if item.incognito {
-					selector = incognitoReset{history: scopedHistory, receipt: item.pendingID}
+					selector.incognito, selector.receipt = scopedHistory, item.pendingID
 				}
 				if serveContextCommand(ctx, b, k, session, item.command, logger, selector) {
 					closed := active
