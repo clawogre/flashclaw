@@ -103,7 +103,7 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		selection("chat/shared")
 		f.updateID++
 		f.push(commandUpdate(f.updateID, key.ThreadID, key.ChatID, questionTestUser, "/new"))
-		assert.Equal(t, "本会话已重置。", f.expect("sendMessage").Text)
+		assert.Equal(t, "本会话已重置。\n\n当前模型（固定选择）：chat/shared\n思考档位：high", f.expect("sendMessage").Text)
 		selection("chat/shared")
 		_, savedEffort, err := store.TopicModel(t.Context(), key)
 		require.NoError(t, err)

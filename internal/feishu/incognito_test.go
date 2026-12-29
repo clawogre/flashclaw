@@ -36,7 +36,7 @@ func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
 	require.True(t, in.incognito)
 	require.Equal(t, chatcommands.New, in.command)
 	var card string
-	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), menus: newCommandMenus(fixtureConfig, func(_ context.Context, _ incoming, _, content string) (string, error) {
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), telemetry: Telemetry{ModelMenus: new(commandModelSource)}, menus: newCommandMenus(fixtureConfig, func(_ context.Context, _ incoming, _, content string) (string, error) {
 		card = content
 		return "om_selection", nil
 	})}
@@ -45,6 +45,7 @@ func TestFeishuIncognitoCommandAndCallback(t *testing.T) {
 	defer closeSession()
 	require.NoError(t, b.serveCommand(ctx, in, key, session))
 	require.Contains(t, card, "☐ DEFAULT.md")
+	require.Contains(t, card, "当前模型（跟随全局默认）：fixture/default\\n思考档位：default")
 	menu, err := b.scoped.History.IncognitoMenu(ctx, key)
 	require.NoError(t, err)
 	_, _, err = b.scoped.History.SessionPrompt(ctx, key)
