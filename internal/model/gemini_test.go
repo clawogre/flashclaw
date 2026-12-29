@@ -409,7 +409,8 @@ func TestGeminiToolFreeRequestLimit(t *testing.T) {
 	r := openAIRequest{gemini: true, Messages: []openAIMessage{textMessage("system", ""), textMessage("user", "x")}}
 	base, err := r.marshalWireRequest()
 	require.NoError(t, err)
-	limit := r.requestLimit(false)
+	const limit = 1 << 20
+	p.WithImageRequestBudget(ImageRequestBudget{MaxBytes: limit})
 	exact := strings.Repeat("x", limit-len(base)+1)
 
 	t.Run("chat at limit", func(t *testing.T) {
@@ -420,7 +421,7 @@ func TestGeminiToolFreeRequestLimit(t *testing.T) {
 	})
 	t.Run("chat over limit", func(t *testing.T) {
 		_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: exact + "x"}})
-		require.ErrorIs(t, err, errGeminiRequestTooLarge)
+		require.ErrorIs(t, err, ErrChatRequestTooLarge)
 		assert.Equal(t, []int{limit}, sentSizes)
 	})
 	t.Run("unbounded text summary", func(t *testing.T) {

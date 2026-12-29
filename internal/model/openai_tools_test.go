@@ -279,18 +279,21 @@ func TestOpenAIRejectsDuplicateIDsFromEarlierBatches(t *testing.T) {
 	}
 }
 
+const fixtureChatLimit = 1 << 20
+
 func TestOpenAIToolRequestAndResponseSizeCaps(t *testing.T) {
 	for _, tt := range []struct {
 		name, history, response, wantErr string
 		wantPosts                        int
 	}{
-		{"initial request", strings.Repeat("x", maxToolRequestBytes), finalOpenAIResponse, "model tool request exceeds size limit", 0},
-		{"continuation preflight", strings.Repeat("x", maxToolRequestBytes/2), fakeOpenAIBatch(fakeOpenAICall("call_1", `{"q":"`+strings.Repeat("a", maxToolRequestBytes/2)+`"}`)), "model tool request exceeds size limit", 1},
+		{"initial request", strings.Repeat("x", fixtureChatLimit), finalOpenAIResponse, ErrChatRequestTooLarge.Error(), 0},
+		{"continuation preflight", strings.Repeat("x", fixtureChatLimit/2), fakeOpenAIBatch(fakeOpenAICall("call_1", `{"q":"`+strings.Repeat("a", fixtureChatLimit/2)+`"}`)), ErrChatRequestTooLarge.Error(), 1},
 		{"oversized response", "", fakeOpenAIBatch(fakeOpenAICall("call_1", `{}`)) + strings.Repeat(" ", maxResponseBytes), "model response exceeds size limit", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return tt.response })
 			stub := &openAIToolStub{}
+			p.WithImageRequestBudget(ImageRequestBudget{MaxBytes: fixtureChatLimit})
 			p.tools = stub
 			got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: tt.history}})
 			if got != "" || err == nil || err.Error() != tt.wantErr || len(stub.calls) != 0 || int(requests.Load()) != tt.wantPosts {
@@ -300,10 +303,57 @@ func TestOpenAIToolRequestAndResponseSizeCaps(t *testing.T) {
 	}
 }
 
+func TestOpenAIToolPreflightDoesNotBorrowBudgetForUnadvertisedImageTool(t *testing.T) {
+	stub := new(openAIToolStub)
+	ctx := t.Context()
+	input := openAIRequest{Model: "fixture", imageBudget: ImageRequestBudget{MaxBytes: 2048},
+		Messages: []openAIMessage{textMessage("user", "fixture")},
+		Tools:    []openAITool{{Type: "function", Function: stub.Definitions()[0]}},
+	}
+	_, err := input.encode()
+	require.NoError(t, err)
+	calls := []openAIToolCall{fakeOpenAICall("first", `{}`), fakeOpenAICall("lookup_image", `{"id":"`+strings.Repeat("<", 512)+`"}`)}
+	calls[1].Function.Name = conversation.ImageRetrievalTool
+	// The protocol validator handles unadvertised tools separately. Even if
+	// such a call reaches preflight, its name cannot change the wire budget.
+	_, err = appendToolRound(ctx, tools.ForTurn(ctx, stub), &input, "", calls, openAIChoice{},
+		new(conversation.ToolCallIDs), nil, func(encode func() ([]byte, error)) ([]byte, error) { return encode() })
+	require.ErrorIs(t, err, ErrChatRequestTooLarge)
+	require.Empty(t, stub.calls)
+}
+
+func TestOpenAIChatDefaultAdmitsLargeTextWithOrWithoutTools(t *testing.T) {
+	for _, useTools := range []bool{false, true} {
+		t.Run(fmt.Sprint(useTools), func(t *testing.T) {
+			p, posts := newMockOpenAI(t, func(i int, req openAIRequest) string {
+				if useTools && i == 0 {
+					return fakeOpenAIBatch(fakeOpenAICall("lookup", `{}`))
+				}
+				if useTools {
+					last := req.Messages[len(req.Messages)-1]
+					if assert.NotNil(t, last.Content) {
+						assert.Equal(t, "result for {}", *last.Content)
+					}
+				}
+				return finalOpenAIResponse
+			})
+			wantPosts := 1
+			if useTools {
+				p.tools = new(openAIToolStub)
+				wantPosts++
+			}
+			got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: strings.Repeat("x", (2<<20)+1)}})
+			require.NoError(t, err)
+			assert.Equal(t, "plain answer", got)
+			assert.EqualValues(t, wantPosts, posts.Load())
+		})
+	}
+}
+
 func TestOpenAIToolOutputCaps(t *testing.T) {
 	for _, tt := range []struct{ name, history, output string }{
 		{"JSON-escaped result over per-result cap", "", strings.Repeat("<", maxToolResultBytes/5)},
-		{"result over remaining transcript budget", strings.Repeat("x", maxToolRequestBytes-maxToolResultBytes/2), strings.Repeat("x", maxToolResultBytes*3/4)},
+		{"result over remaining transcript budget", strings.Repeat("x", fixtureChatLimit-maxToolResultBytes/2), strings.Repeat("x", maxToolResultBytes*3/4)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
@@ -325,6 +375,7 @@ func TestOpenAIToolOutputCaps(t *testing.T) {
 				}
 				return "small result"
 			}}
+			p.WithImageRequestBudget(ImageRequestBudget{MaxBytes: fixtureChatLimit})
 			p.tools = stub
 			got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: tt.history}})
 			if got != "plain answer" || err != nil || len(stub.calls) != 2 || requests.Load() != 2 {

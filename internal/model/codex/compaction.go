@@ -74,7 +74,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	} else {
 		body, err = m.encodeRequest(req, len(imageParts) != 0)
 	}
-	if errors.Is(err, errCodexRequestTooLarge) {
+	if errors.Is(err, model.ErrChatRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
 	}
 	if err != nil {

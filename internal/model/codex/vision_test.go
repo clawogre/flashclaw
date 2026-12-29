@@ -285,7 +285,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			var calls, size, toolOnCall, wireImageCount int
-			var reject, reportVision bool
+			var reject, reportVision, failLookup bool
 			var progress []string
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core)
@@ -312,6 +312,9 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				}
 				if calls == toolOnCall {
 					args := fmt.Sprintf(`{"image_id":%q}`, id)
+					if failLookup {
+						args = `{}`
+					}
 					if backend == "codex" {
 						if reportVision {
 							responseEvent(w, map[string]any{"type": "reasoning", "id": "first", "summary": []map[string]string{{"type": "summary_text", "text": "before image tool"}}}, functionCall("lookup", "get_image", args))
@@ -324,6 +327,9 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 						}
 					}
 					return
+				}
+				if failLookup {
+					assert.Contains(t, string(data), "invalid image ID")
 				}
 				if backend == "codex" {
 					if reportVision {
@@ -440,6 +446,17 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				require.ErrorAs(t, call(), &overflow)
 				require.Equal(t, before+5, calls, "overflowing continuation must not POST")
 			})
+			t.Run("failed lookup retains a large text continuation", func(t *testing.T) {
+				failLookup = true
+				defer func() { failLookup = false }()
+				setLimit(0)
+				before := calls
+				toolOnCall = before + 1
+				_, err := provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: strings.Repeat("x", (2<<20)+1)}})
+				require.NoError(t, err)
+				require.Equal(t, before+2, calls)
+				require.Zero(t, wireImageCount)
+			})
 			t.Run("warning", func(t *testing.T) {
 				messages := make([]conversation.Message, 7)
 				for i := range messages {
@@ -475,13 +492,13 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 			toolOnCall = 0
 			setLimit(1)
 			before := calls
-			if _, err := provider.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "image://" + id}}); err != nil || calls != before+1 {
-				t.Fatalf("image cap affected text-only request: %v", err)
-			}
+			_, err = provider.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "image://" + id}})
+			require.ErrorIs(t, err, model.ErrChatRequestTooLarge)
+			require.Equal(t, before, calls, "the same configured cap applies to text-only requests")
 			setLimit(0)
 			reject = true
 			var overflow *model.LocalImageRequestOverflow
-			if _, err := complete(); err == nil || !strings.Contains(err.Error(), "413") || errors.As(err, &overflow) || calls != before+2 {
+			if _, err := complete(); err == nil || !strings.Contains(err.Error(), "413") || errors.As(err, &overflow) || calls != before+1 {
 				t.Fatalf("HTTP 413 was retried or reported as local: %v", err)
 			}
 		})

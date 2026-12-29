@@ -16,8 +16,10 @@ func TestImageRequestBudgetBoundaries(t *testing.T) {
 		if want == 0 {
 			want = 64 << 20
 		}
+		require.NoError(t, budget.CheckChat(want, false))
+		require.ErrorIs(t, budget.CheckChat(want+1, false), ErrChatRequestTooLarge)
 		var overflow *LocalImageRequestOverflow
-		if budget.Limit() != want || budget.Check(want) != nil || !errors.As(budget.Check(want+1), &overflow) {
+		if budget.Limit() != want || budget.CheckChat(want, true) != nil || !errors.As(budget.CheckChat(want+1, true), &overflow) {
 			t.Fatalf("wrong boundary at %d bytes", want)
 		}
 	}
