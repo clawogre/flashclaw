@@ -78,15 +78,15 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 			t.Fatalf("first request before firing = %+v", req.items)
 		}
 		fireTimer()
-		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "query_shell", pollArgs}}}
+		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "query_command", pollArgs}}}
 		req = waitTicker(t, ctx, requests)
 	}
 	checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
-	if !req.tools["exec_command"] || !req.tools["query_shell"] {
+	if !req.tools["exec_command"] || !req.tools["query_command"] {
 		t.Fatalf("tool definitions with a live timer = %v", req.tools)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"poll", "query_shell", pollArgs},
+		{"poll", "query_command", pollArgs},
 		{"launch", "exec_command", launchArgs},
 	}}
 	result := func(req tickerTestRequest, id string) string {

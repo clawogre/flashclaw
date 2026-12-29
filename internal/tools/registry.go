@@ -27,7 +27,7 @@ const execShellBaseDescription = "Execute one command requested by the user or n
 
 var execShellDefinition = Definition{
 	Name:        ExecCommandName,
-	Description: execShellBaseDescription + " Use query_shell with the job ID.",
+	Description: execShellBaseDescription + " Use query_command with the job ID.",
 	Parameters:  shellParameters,
 }
 

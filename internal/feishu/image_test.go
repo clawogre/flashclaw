@@ -146,7 +146,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 			switch calls {
 			case 1, 2:
 				if assert.Len(t, req.Tools, 5) {
-					assert.Equal(t, "query_shell", req.Tools[0].Function.Name)
+					assert.Equal(t, "query_command", req.Tools[0].Function.Name)
 					assert.Equal(t, "do_nothing", req.Tools[1].Function.Name)
 					assert.Equal(t, conversation.ImageRetrievalTool, req.Tools[2].Function.Name)
 					assert.Equal(t, "wait_for", req.Tools[3].Function.Name)
@@ -154,7 +154,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 				}
 			case 3:
 				if assert.Len(t, req.Tools, 4) {
-					assert.Equal(t, "query_shell", req.Tools[0].Function.Name)
+					assert.Equal(t, "query_command", req.Tools[0].Function.Name)
 					assert.Equal(t, "do_nothing", req.Tools[1].Function.Name)
 					assert.Equal(t, "wait_for", req.Tools[2].Function.Name)
 					assert.Equal(t, "manage_ticker", req.Tools[3].Function.Name)

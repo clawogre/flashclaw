@@ -205,7 +205,7 @@ func shellEvent(id string, code int) conversation.ShellCompletion {
 }
 
 func shellStatusCall(callID, jobID string) tickerTestCall {
-	return tickerTestCall{callID, "query_shell", fmt.Sprintf(`{"id":%q}`, jobID)}
+	return tickerTestCall{callID, "query_command", fmt.Sprintf(`{"id":%q}`, jobID)}
 }
 
 func waitShellFixtureAnswer(t *testing.T, ctx context.Context, outputs <-chan contextTestOutput, thread int, want string) {
@@ -449,7 +449,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			require.Contains(t, shellFixtureToolResult(t, completion, "unknown"), "shell job not found")
 			job := shellFixtureJob(t, completion, "status", conversation.ShellExited)
 			if job.ExitCode == nil || *job.ExitCode != 0 || job.Stdout != "fixture stdout" || job.Stderr != "fixture stderr" {
-				t.Fatalf("completion query_shell = %+v", job)
+				t.Fatalf("completion query_command = %+v", job)
 			}
 			completion.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			checkShellSilentProgress(t, ctx, outputs,
@@ -460,7 +460,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			send(3, thread, envelope)
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
-			if !req.tools["do_nothing"] || !req.tools["exec_command"] || !req.tools["manage_ticker"] || !req.tools["query_shell"] ||
+			if !req.tools["do_nothing"] || !req.tools["exec_command"] || !req.tools["manage_ticker"] || !req.tools["query_command"] ||
 				!strings.Contains(req.items[len(req.items)-1].text, "quoted Telegram text") {
 				t.Fatalf("copied completion input/tools = %+v, %v", req.items, req.tools)
 			}
@@ -895,7 +895,7 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 
 	query := func() string {
-		return bound.Execute(turn, "query_shell", fmt.Sprintf(`{"id":%q}`, job.ID)).Output
+		return bound.Execute(turn, "query_command", fmt.Sprintf(`{"id":%q}`, job.ID)).Output
 	}
 	check := func(output string) {
 		t.Helper()
@@ -952,7 +952,7 @@ func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {
 		for _, input := range []string{"abcdefghij0123456789", "abcdefghij中0123456789", "abcdefghij中9876543210", ""} {
 			name := conversation.ShellJobProgressName(input)
 			progress.reportActivity("shell_handoff", name)
-			progress.reportActivity("query_shell", name)
+			progress.reportActivity("query_command", name)
 			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellRunning})
 			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellExited, ExitCode: 2})
 		}

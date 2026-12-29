@@ -536,7 +536,7 @@ func TestShellProgressShortNames(t *testing.T) {
 			require.Equal(t, "🛠️ "+tc.description, turnprogress.ToolActivityLine("exec_command", tc.description))
 			short := conversation.ShellJobProgressName(tc.description)
 			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", turnprogress.ToolActivityLine("shell_handoff", short))
-			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", turnprogress.ToolActivityLine("query_shell", short))
+			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", turnprogress.ToolActivityLine("query_command", short))
 			reportShellCompletion(func(line progressLine) {
 				require.Equal(t, "🏁 任务结束：「"+tc.short+"」", line.text)
 			}, conversation.ShellCompletion{ID: "synthetic-job-id", State: conversation.ShellExited, Name: tc.description})

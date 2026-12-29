@@ -838,7 +838,7 @@ type tickerTestRequest struct {
 
 var telegramToolCatalogNames = []string{
 	"read_file", "write_file", "exec_command", "load_skill", "do_nothing", "manage_ticker",
-	"query_shell", "wait_for", "ask_question", "get_image", "import_image", "query_attachment",
+	"query_command", "wait_for", "ask_question", "get_image", "import_image", "query_attachment",
 }
 
 func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
@@ -848,7 +848,7 @@ func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
 
 func checkTelegramCompletionTools(t *testing.T, req tickerTestRequest) {
 	t.Helper()
-	require.ElementsMatch(t, []string{"read_file", "write_file", "exec_command", "load_skill", "query_shell", "do_nothing", "manage_ticker"}, req.toolOrder)
+	require.ElementsMatch(t, []string{"read_file", "write_file", "exec_command", "load_skill", "query_command", "do_nothing", "manage_ticker"}, req.toolOrder)
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {

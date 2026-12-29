@@ -191,7 +191,7 @@ func ToolActivityLine(name, detail string) string {
 		return "🛠️ " + detail
 	case "shell_handoff":
 		return "🚀 启动任务：「" + detail + "」"
-	case "query_shell":
+	case "query_command":
 		return "🔎 查询任务：「" + detail + "」"
 	case "wait_for":
 		seconds, err := strconv.Atoi(detail)

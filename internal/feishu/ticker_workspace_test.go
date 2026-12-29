@@ -63,7 +63,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			foreign := generatedid.New(generatedid.Job)
 			seedNamedFeishuShell(t, store, foreignMapping, foreign, "not this timer's job", 4)
 			query := func(ctx context.Context, id string) string {
-				return tools.ForTurn(ctx, nil).Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+				return tools.ForTurn(ctx, nil).Execute(ctx, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output
 			}
 			shell := shellFixtureArgs(t, "printf 'authorized fixture'")
 			const read = `{"path":"media/inbound/fixture.txt"}`
@@ -101,7 +101,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					for _, tool := range wire.Tools {
 						names = append(names, tool.Function.Name)
 					}
-					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker", "query_shell", "exec_command"}, names)
+					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker", "query_command", "exec_command"}, names)
 					if !assert.NotEmpty(t, wire.Messages) {
 						return nil, errors.New("missing fixture messages")
 					}
@@ -298,7 +298,7 @@ func TestFeishuClaimedTickerShellQueryDistinguishesStorageFailure(t *testing.T) 
 	var claimed int64
 	bound := b.bindTickerShell(ctx, session.Key, scope, func() int64 { return claimed })
 	query := func(id string) string {
-		return tools.ForTurn(bound, nil).Execute(bound, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+		return tools.ForTurn(bound, nil).Execute(bound, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output
 	}
 	assert.Contains(t, query(owned), "shell job not found")
 	claimed = 1

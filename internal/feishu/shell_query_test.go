@@ -111,7 +111,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					bound := tools.ForTurn(modelCtx, nil)
 					require.NotNil(t, bound)
 					defs := bound.Definitions()
-					queryIndex := slices.IndexFunc(defs, func(def tools.Definition) bool { return def.Name == "query_shell" })
+					queryIndex := slices.IndexFunc(defs, func(def tools.Definition) bool { return def.Name == "query_command" })
 					require.NotEqual(t, -1, queryIndex)
 					assert.NotContains(t, defs[queryIndex].Description, "wait")
 					assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^(job_[A-Za-z0-9_-]{16}|[A-Z2-7]{26,})$"}}}`, string(defs[queryIndex].Parameters))
@@ -119,7 +119,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					assert.JSONEq(t, `{"error":"unknown tool"}`, bound.Execute(modelCtx, "exec_command", `{}`).Output)
 
 					query := func(ctx context.Context, id string) string {
-						return bound.Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+						return bound.Execute(ctx, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output
 					}
 					want, err := json.Marshal(finished)
 					require.NoError(t, err)
@@ -128,13 +128,13 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					require.NoError(t, err)
 					assert.JSONEq(t, string(secondJSON), query(modelCtx, second.ID))
 					assert.JSONEq(t, missing, query(modelCtx, badID))
-					assert.JSONEq(t, missing, bound.Execute(modelCtx, "query_shell", `{}`).Output)
+					assert.JSONEq(t, missing, bound.Execute(modelCtx, "query_command", `{}`).Output)
 					assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query(modelCtx, running.ID))
 					for _, id := range foreign {
 						assert.JSONEq(t, missing, query(modelCtx, id))
 					}
 					assert.JSONEq(t, missing, query(modelCtx, "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"))
-					assert.Contains(t, bound.Execute(modelCtx, "query_shell", fmt.Sprintf(`{"id":%q,"scope":{}}`, finished.ID)).Output, "invalid tool arguments")
+					assert.Contains(t, bound.Execute(modelCtx, "query_command", fmt.Sprintf(`{"id":%q,"scope":{}}`, finished.ID)).Output, "invalid tool arguments")
 					canceled, cancel := context.WithCancel(modelCtx)
 					cancel()
 					assert.JSONEq(t, `{"error":"tool call canceled"}`, query(canceled, finished.ID))
@@ -162,11 +162,11 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobProgressName(finished.Name)+"」")
 			assert.NotContains(t, progress, finished.Stdout)
 			assert.Contains(t, progress, "❌ exec\\_command `{}`")
-			badQuery := fmt.Sprintf("❌ query\\_shell `"+`{"id":%q,"scope":{}}`+"`", finished.ID)
+			badQuery := fmt.Sprintf("❌ query\\_command `"+`{"id":%q,"scope":{}}`+"`", finished.ID)
 			assert.Contains(t, progress, badQuery)
-			assert.Contains(t, progress, fmt.Sprintf("❌ query\\_shell `"+`{"id":%q}`+"`", badID))
-			assert.Contains(t, progress, "❌ query\\_shell `{}`")
-			assert.Equal(t, 3, strings.Count(progress, "❌ query\\_shell "), "valid IDs must not be marked invalid even when unavailable")
+			assert.Contains(t, progress, fmt.Sprintf("❌ query\\_command `"+`{"id":%q}`+"`", badID))
+			assert.Contains(t, progress, "❌ query\\_command `{}`")
+			assert.Equal(t, 3, strings.Count(progress, "❌ query\\_command "), "valid IDs must not be marked invalid even when unavailable")
 			assert.NotContains(t, strings.ReplaceAll(progress, badQuery, ""), finished.ID)
 
 			for _, job := range []conversation.ShellJob{finished, running} {
@@ -184,7 +184,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.NotNil(t, bound)
 			require.NoError(t, session.History.ResetContext(ctx, key))
 			for _, id := range []string{finished.ID, seed(conversation.ShellJobScope{Key: key, Generation: generation + 1}, false).ID} {
-				assert.JSONEq(t, missing, bound.Execute(queryCtx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output)
+				assert.JSONEq(t, missing, bound.Execute(queryCtx, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output)
 			}
 
 		})
@@ -203,5 +203,5 @@ func TestFeishuShellQueryUnavailableStorage(t *testing.T) {
 	closeStore()
 	assert.Nil(t, tools.ForTurn(b.prepareShellQuery(ctx, session.Key, scope)(ctx), nil))
 	assert.JSONEq(t, `{"error":"shell job state is unavailable"}`,
-		bound.Execute(queryCtx, "query_shell", `{"id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`).Output)
+		bound.Execute(queryCtx, "query_command", `{"id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`).Output)
 }

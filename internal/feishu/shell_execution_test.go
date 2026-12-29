@@ -195,7 +195,7 @@ func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 					bound := tools.ForTurn(modelCtx, nil)
 					require.NotNil(t, bound)
 					query := func(id string) string {
-						return bound.Execute(modelCtx, "query_shell", `{"id":"`+id+`"}`).Output
+						return bound.Execute(modelCtx, "query_command", `{"id":"`+id+`"}`).Output
 					}
 					for _, id := range []string{oldID, otherID, telegramID} {
 						assert.JSONEq(t, missing, query(id))
@@ -297,7 +297,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	read := func() conversation.ShellJob {
 		t.Helper()
 		var job conversation.ShellJob
-		output := query.Execute(queryCtx, "query_shell", string(args)).Output
+		output := query.Execute(queryCtx, "query_command", string(args)).Output
 		require.NoError(t, json.Unmarshal([]byte(output), &job))
 		require.Equal(t, started.ID, job.ID, output)
 		return job
@@ -309,7 +309,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	otherQuery := tools.ForTurn(otherCtx, nil)
 	require.NotNil(t, otherQuery)
 	const notFound = `{"error":"shell job not found in this session"}`
-	assert.JSONEq(t, notFound, otherQuery.Execute(otherCtx, "query_shell", string(args)).Output)
+	assert.JSONEq(t, notFound, otherQuery.Execute(otherCtx, "query_command", string(args)).Output)
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release-marker"), []byte{}, 0o600))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		job, err := jobs.ReadShellJob(ctx, owned, started.ID)
@@ -331,7 +331,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	require.NoError(t, err)
 	assert.Equal(t, original, gotOrigin)
 	require.NoError(t, session.History.ResetContext(ctx, key))
-	assert.JSONEq(t, notFound, query.Execute(queryCtx, "query_shell", string(args)).Output)
+	assert.JSONEq(t, notFound, query.Execute(queryCtx, "query_command", string(args)).Output)
 	starts, err := os.ReadFile(filepath.Join(workspace, "start-marker"))
 	require.NoError(t, err)
 	assert.Equal(t, "start\n", string(starts))
@@ -443,7 +443,7 @@ func TestFeishuQueryShellWakesForLaneInput(t *testing.T) {
 			case <-turnCtx.Done():
 				return
 			}
-			output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
+			output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_command", `{"id":"`+job.ID+`"}`).Output
 			batch, err := conversationtest.TakeFollowUpTexts(modelCtx)
 			assert.NoError(t, err)
 			followUps <- batch
@@ -598,7 +598,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				}
 				querying = true
 				started := time.Now()
-				output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
+				output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_command", `{"id":"`+job.ID+`"}`).Output
 				if !tc.exit && !tc.text {
 					assert.GreaterOrEqual(t, time.Since(started), queryTimeout)
 				}

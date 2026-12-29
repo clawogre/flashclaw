@@ -24,7 +24,7 @@ const (
 var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
 var queryShell = Definition{
-	Name:        "query_shell",
+	Name:        "query_command",
 	Description: "Get the state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from " + ExecCommandName + " or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"` + generatedid.JobPattern + `"}}}`),
 }
@@ -181,7 +181,7 @@ func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conver
 		return ctx
 	}
 	def := execShellDefinition
-	def.Description = execShellBaseDescription + " Report the ID and use query_shell to check the job in this Feishu session."
+	def.Description = execShellBaseDescription + " Report the ID and use query_command to check the job in this Feishu session."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(ctx, args, func(a ShellArgs) (any, error) {
 			if !authorized() {

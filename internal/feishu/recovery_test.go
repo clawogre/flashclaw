@@ -510,7 +510,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				for _, def := range bound.Definitions() {
 					names = append(names, def.Name)
 				}
-				for _, name := range []string{"read_file", "write_file", "query_shell", "load_skill", "manage_ticker"} {
+				for _, name := range []string{"read_file", "write_file", "query_command", "load_skill", "manage_ticker"} {
 					assert.Contains(t, names, name)
 				}
 				if tc.sameVersion {

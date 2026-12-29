@@ -325,7 +325,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	if opts.checkpointOnly {
 		// Shell completion turns gain queued input at request boundaries without
-		// advertising a new tool. query_shell can still wake on user input.
+		// advertising a new tool. query_command can still wake on user input.
 		return tools.WithTurnInputObserver(ctx, func(ctx context.Context) tools.WaitReason { return waitForInput(ctx, false) })
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
