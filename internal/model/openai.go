@@ -283,33 +283,29 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		choice, err := p.chat(conversation.InputTransport(ctx), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
-			if enabled {
-				calls, err = choice.toolCallsReporting(func(name, args string) {
-					tools.ReportInvalidToolCall(ctx, name, args)
-				})
-				if err != nil {
+			calls, err = choice.toolCallsReporting(func(name, args string) {
+				tools.ReportInvalidToolCall(ctx, name, args)
+			})
+			if err != nil {
+				// Keep compatibility for text-only replies with a malformed optional
+				// field, but never accept a malformed or incomplete tool batch.
+				finish := string(choice.FinishReason)
+				if enabled || choice.Message.Role != "assistant" || strings.TrimSpace(choice.Message.Content) == "" || (finish != "" && finish != `"stop"`) {
 					return err
 				}
-				// Validate the entire batch before the first Execute, including
-				// IDs from prior rounds and functions we did not advertise.
-				for i, call := range calls {
-					if choice.gemini != nil {
-						geminiSequence++
-						call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
-						calls[i].ID = call.ID
-					}
-					if used[call.ID] || !call.valid(allowed) {
-						tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
-						return errInvalidOpenAIToolCall
-					}
-					used[call.ID] = true
+			}
+			// Validate the entire batch envelope and IDs before any dispatch.
+			for i, call := range calls {
+				if choice.gemini != nil {
+					geminiSequence++
+					call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
+					calls[i].ID = call.ID
 				}
-			} else if !conversation.IsIncognito(ctx) && choice.Message.Role == "assistant" {
-				// Preserve the text-only protocol: observe unexpected calls
-				// without accepting them, executing them, or failing a reply.
-				if unexpected, parseErr := choice.toolCalls(); parseErr == nil && len(unexpected) != 0 {
-					tools.ReportInvalidToolCall(ctx, unexpected[0].Function.Name, unexpected[0].Function.Arguments)
+				if used[call.ID] || !call.valid(allowed) {
+					tools.ReportInvalidToolCall(ctx, call.Function.Name, call.Function.Arguments)
+					return errInvalidOpenAIToolCall
 				}
+				used[call.ID] = true
 			}
 			if len(calls) == 0 && strings.TrimSpace(choice.Message.Content) == "" {
 				return errors.New("model returned no text")
@@ -326,7 +322,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
-			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
+			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, allowed, choice, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
@@ -497,7 +493,7 @@ func openAIHistoryCalls(calls []openAIToolCall) []conversation.ToolCall {
 func (c openAIToolCall) valid(allowed map[string]bool) bool {
 	args := strings.TrimSpace(c.Function.Arguments)
 	return c.ID != "" && strings.TrimSpace(c.ID) == c.ID &&
-		c.Type == "function" && allowed[c.Function.Name] &&
+		c.Type == "function" && (allowed[c.Function.Name] || tools.ValidFunctionName(c.Function.Name)) &&
 		strings.HasPrefix(args, "{") && json.Valid([]byte(c.Function.Arguments))
 }
 
@@ -691,7 +687,7 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) (*tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, allowed map[string]bool, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) (*tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
@@ -709,7 +705,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := ToolResultOverflow
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
-		return turnTools.IsTerminal(call.Function.Name)
+		return allowed[call.Function.Name] && turnTools.IsTerminal(call.Function.Name)
 	})
 	var skippedForTerminal string
 	if terminalIndex >= 0 {
@@ -749,7 +745,12 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "context_ended")
 			return nil, err
 		}
-		result := turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+		var result tools.TurnResult
+		if allowed[historyCalls[i].Name] {
+			result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+		} else {
+			result = tools.UnadvertisedCall(ctx, historyCalls[i], i)
+		}
 		if err := record(i, result.Output); err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
 			return nil, err
@@ -807,11 +808,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if p.gemini != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.gemini.chat(ctx, body, strict, operation, p.name, imageCount, validate)
+		return p.gemini.chat(ctx, body, operation, p.name, imageCount, validate)
 	}
 	if p.copilotInference != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.copilotInference.chat(ctx, body, strict, operation, p.name, imageCount, fromTool, validate)
+		return p.copilotInference.chat(ctx, body, operation, p.name, imageCount, fromTool, validate)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {

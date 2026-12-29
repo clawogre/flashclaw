@@ -153,14 +153,11 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 	ask := fakeOpenAICall("question", `{"question":"Which one?","options":["A","B"],"mode":"single"}`)
 	ask.Function.Name = "ask_question"
 	after := fakeOpenAICall("after", "{}")
-	unknown := fakeOpenAICall("unknown", "{}")
-	unknown.Function.Name = "removed_tool"
 	malformed := fakeOpenAICall("malformed", "{invalid")
 	rejected := []struct {
 		input string
 		calls []openAIToolCall
 	}{
-		{"reject unknown tool", []openAIToolCall{before, unknown}},
 		{"reject malformed arguments", []openAIToolCall{before, malformed}},
 		{"reject duplicate ID", []openAIToolCall{before, before}},
 	}

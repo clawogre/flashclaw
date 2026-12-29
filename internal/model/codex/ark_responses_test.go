@@ -99,7 +99,7 @@ func TestArkResponsesPreservesFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, original, reason string
 	}{
-		{name: "unknown tool", reason: "tool_unavailable"},
+		{name: "invalid tool arguments envelope", reason: "tool_call_invalid"},
 		{name: "stream failure", original: "  upstream failure\r\n原因 🧪  ", reason: "sse_response_failed"},
 		{name: "HTTP failure", original: "  {\"error\":{\"message\":\"fixture\"}}\n"},
 	} {
@@ -112,8 +112,8 @@ func TestArkResponsesPreservesFailure(t *testing.T) {
 				defer r.Body.Close()
 				w := httptest.NewRecorder()
 				switch tc.name {
-				case "unknown tool":
-					emitCompletion(w, functionCall("one", "unavailable_fixture", "{}"))
+				case "invalid tool arguments envelope":
+					emitCompletion(w, functionCall("one", "read_file", "[]"))
 				case "stream failure":
 					event, err := json.Marshal(map[string]any{"type": "response.failed", "response": map[string]any{
 						"error": map[string]string{"message": tc.original}, "encrypted_content": "opaque-fixture",

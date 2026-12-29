@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -172,19 +174,39 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 	}
 }
 
+func TestOpenAIRecoversUnadvertisedCallWithNoTools(t *testing.T) {
+	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		assert.Empty(t, req.Tools)
+		if i == 0 {
+			return fakeOpenAIBatch(fakeOpenAICall("lookup", `{}`))
+		}
+		if assert.Len(t, req.Messages, 4) {
+			result := req.Messages[3]
+			assert.Equal(t, "tool", result.Role)
+			assert.Equal(t, "lookup", result.ToolCallID)
+			if assert.NotNil(t, result.Content) {
+				assert.Contains(t, *result.Content, "tool is not available in this turn")
+			}
+		}
+		return finalOpenAIResponse
+	})
+	got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+	require.NoError(t, err)
+	assert.Equal(t, "plain answer", got)
+	assert.EqualValues(t, 2, requests.Load())
+}
+
 func TestOpenAIMalformedToolBatchDoesNotExecute(t *testing.T) {
 	valid := fakeOpenAICall("call_1", `{"secret":"private-argument-marker"}`)
 	other := fakeOpenAICall("call_2", `{}`)
-	unsupportedType, unsupportedName := other, other
+	unsupportedType := other
 	unsupportedType.Type = "custom"
-	unsupportedName.Function.Name = "private-unsupported-name"
 	batchJSON := fakeOpenAIBatch(valid, other)
 	for _, tt := range []struct{ name, response string }{
 		{"missing ID", fakeOpenAIBatch(valid, fakeOpenAICall("", `{}`))},
 		{"whitespace ID", fakeOpenAIBatch(valid, fakeOpenAICall(" ", `{}`))},
 		{"duplicate ID", fakeOpenAIBatch(valid, valid)},
 		{"unsupported type", fakeOpenAIBatch(valid, unsupportedType)},
-		{"unsupported name", fakeOpenAIBatch(valid, unsupportedName)},
 		{"wrong ID JSON type", strings.Replace(batchJSON, `"id":"call_2"`, `"id":2`, 1)},
 		{"arguments not a JSON object string", fakeOpenAIBatch(valid, fakeOpenAICall("call_2", `[]`))},
 		{"malformed arguments", fakeOpenAIBatch(valid, fakeOpenAICall("call_2", `{invalid`))},
@@ -214,6 +236,54 @@ func TestOpenAIMalformedToolBatchDoesNotExecute(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenAICorrectsToolCallsInSameTurn(t *testing.T) {
+	first := fakeOpenAICall("first", `{"path":"fixture"}`)
+	first.Function.Name = "read_file"
+	unknown, missing, wrongType := first, first, first
+	unknown.ID, unknown.Function.Name = "unknown", "old_tool_name"
+	missing.ID, missing.Function.Arguments = "missing", `{}`
+	wrongType.ID, wrongType.Function.Arguments = "type", `{"path":123}`
+	fixed := first
+	fixed.ID = "fixed"
+	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		switch i {
+		case 0:
+			return fakeOpenAIBatch(first)
+		case 1:
+			return fakeOpenAIBatch(unknown, missing, wrongType)
+		case 2:
+			results := map[string]string{}
+			for _, msg := range req.Messages {
+				if msg.Role == "tool" && msg.Content != nil {
+					results[msg.ToolCallID] = *msg.Content
+				}
+			}
+			assert.Len(t, results, 4)
+			assert.Contains(t, results["first"], "version")
+			assert.Contains(t, results["unknown"], "tool is not available")
+			assert.Contains(t, results["missing"], "path is required")
+			assert.Contains(t, results["type"], "wrong type for path")
+			return fakeOpenAIBatch(fixed)
+		default:
+			assert.Equal(t, "fixed", req.Messages[len(req.Messages)-1].ToolCallID)
+			return finalOpenAIResponse
+		}
+	})
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture"), []byte("test"), 0600))
+	p.WithTools(tools.New(dir))
+	var reads int
+	ctx := tools.WithActivitySink(t.Context(), func(name, _ string) {
+		assert.Equal(t, "read_file", name)
+		reads++
+	})
+	got, err := p.Complete(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "plain answer", got)
+	assert.Equal(t, 2, reads)
+	assert.EqualValues(t, 4, requests.Load())
 }
 
 func TestOpenAIAmbiguousToolMetadataDoesNotExecute(t *testing.T) {
@@ -490,14 +560,26 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 				}
 				wantCall := fakeOpenAICall("past", args)
 				wantCall.Function.Name = name
-				if len(req.Messages) != 6 || !reflect.DeepEqual(req.Messages[2].ToolCalls, []openAIToolCall{wantCall}) ||
+				if len(req.Messages) < 6 || !reflect.DeepEqual(req.Messages[2].ToolCalls, []openAIToolCall{wantCall}) ||
 					!reflect.DeepEqual(req.Messages[3], openAIMessage{Role: "tool", ToolCallID: "past", Content: &output}) {
 					t.Fatalf("lost historical call/result: %+v", req.Messages)
 				}
 				body := finalOpenAIResponse
-				if requests == 1 {
+				switch requests {
+				case 0:
+					require.Len(t, req.Messages, 6)
+				case 1:
+					require.Len(t, req.Messages, 6)
 					wantCall.ID = "fresh"
 					body = fakeOpenAIBatch(wantCall)
+				case 2:
+					require.Len(t, req.Messages, 8)
+					rejected := req.Messages[7]
+					require.Equal(t, "fresh", rejected.ToolCallID)
+					require.NotNil(t, rejected.Content)
+					require.Contains(t, *rejected.Content, "tool is not available")
+				default:
+					t.Fatal("unexpected extra request")
 				}
 				requests++
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -513,10 +595,10 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 			if got, err := p.Complete(ctx, messages); err != nil || got != "plain answer" {
 				t.Fatalf("replay returned %q, %v", got, err)
 			}
-			if got, err := p.Complete(ctx, messages); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) {
+			if got, err := p.Complete(ctx, messages); got != "plain answer" || err != nil {
 				t.Fatalf("fresh call returned %q, %v", got, err)
 			}
-			if requests != 2 || len(stub.calls) != 0 {
+			if requests != 3 || len(stub.calls) != 0 {
 				t.Fatalf("requests = %d, executed = %q", requests, stub.calls)
 			}
 		})
@@ -534,15 +616,25 @@ func TestOpenAIRejectedToolCallReportsBeforeDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			call := fakeOpenAICall("invalid", tc.args)
 			call.Function.Name = tc.name
-			p, _ := newMockOpenAI(t, func(int, openAIRequest) string { return fakeOpenAIBatch(call) })
+			p, _ := newMockOpenAI(t, func(i int, _ openAIRequest) string {
+				if i == 0 {
+					return fakeOpenAIBatch(call)
+				}
+				return finalOpenAIResponse
+			})
 			stub := &openAIToolStub{}
 			p.tools = stub
 			var rejected [][2]string
 			ctx := tools.WithInvalidToolCallSink(t.Context(), func(name, args string) {
 				rejected = append(rejected, [2]string{name, args})
 			})
-			_, err := p.Complete(ctx, nil)
-			assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			got, err := p.Complete(ctx, nil)
+			if json.Valid([]byte(tc.args)) {
+				require.NoError(t, err)
+				assert.Equal(t, "plain answer", got)
+			} else {
+				assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+			}
 			assert.Empty(t, stub.calls)
 			assert.Equal(t, [][2]string{{tc.name, tc.args}}, rejected)
 		})

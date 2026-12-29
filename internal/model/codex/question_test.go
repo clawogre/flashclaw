@@ -31,7 +31,6 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 		{name: "invalid argument JSON", firstArgs: `{oops`, wantErr: toolCallInvalid},
 		{name: "non-object arguments", firstArgs: `[]`, wantErr: toolCallInvalid},
 		{name: "invalid mode then correction", firstArgs: `{"question":"Choose topics","options":["Weather","News"],"mode":"maybe"}`, toolError: "mode must be single or multi"},
-		{name: "unavailable", firstArgs: valid, wantErr: toolUnavailable, unavailable: true},
 		{name: "invalid arguments take priority over unavailable", firstArgs: `[]`, wantErr: toolCallInvalid, unavailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

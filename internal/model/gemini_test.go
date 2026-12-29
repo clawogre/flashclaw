@@ -161,7 +161,7 @@ func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {
 
 	_, err := g.catalogPage(t.Context(), "")
 	require.NoError(t, err)
-	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash", 0,
+	_, err = g.chat(t.Context(), []byte(`{}`), "model.complete", "gemini-2.5-flash", 0,
 		func(openAIChoice) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, observed, 2)
@@ -311,12 +311,12 @@ func TestGeminiRejectsUnsafeToolBatches(t *testing.T) {
 		{"missing signature", "", "STOP"},
 		{"unsuccessful finish", `,"thoughtSignature":"YQ=="`, "MAX_TOKENS"},
 		{"truncated stream", `,"thoughtSignature":"YQ=="`, ""},
-		{"unknown tool", `,"thoughtSignature":"YQ=="`, "STOP"},
+		{"invalid function name", `,"thoughtSignature":"YQ=="`, "STOP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := "lookup"
-			if tc.name == "unknown tool" {
-				name = "unavailable"
+			if tc.name == "invalid function name" {
+				name = "invalid name"
 			}
 			g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()

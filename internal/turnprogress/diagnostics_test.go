@@ -112,7 +112,7 @@ func TestArkResponsesFailureNotices(t *testing.T) {
 	const requestID = "id: req-17\nupstream unavailable"
 	const failure = `data: {"type":"response.failed","response":{"error":{"message":"  busy\r\n工单  "},"encrypted_content":"fixture-sibling"}}` + "\n\n"
 	const delta = `data: {"type":"response.output_text.delta","delta":"fixture-delta"}` + "\n\n"
-	const tool = `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"fixture_not_available","call_id":"call_fixture","arguments":"{}"}]}}` + "\n\n"
+	const tool = `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"read_file","call_id":"call_fixture","arguments":"[]"}]}}` + "\n\n"
 	large := strings.Repeat("雪", 5000)
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
@@ -136,7 +136,7 @@ func TestArkResponsesFailureNotices(t *testing.T) {
 		{name: "ordinary text with request ID", status: 502, media: "text/plain", wire: requestID, original: requestID},
 		{name: "ordinary JSON", status: 502, media: "application/json", wire: "  {\"error\":\"busy\"}\r\n", original: "  {\"error\":\"busy\"}\r\n"},
 		{name: "ordinary text", status: 502, media: "text/plain", wire: "  busy\r\n", original: "  busy\r\n"},
-		{name: "unknown tool", status: 200, media: sse, wire: tool, local: "invalid or incomplete Ark Agent Plan response: tool_unavailable", reason: "tool_unavailable"},
+		{name: "invalid tool call", status: 200, media: sse, wire: tool, local: "invalid or incomplete Ark Agent Plan response: tool_call_invalid", reason: "tool_call_invalid"},
 		{name: "no stream error message", status: 200, media: sse, wire: `data: {"type":"response.failed","response":{"encrypted_content":"fixture-sibling"}}` + "\n\n", local: "invalid or incomplete Ark Agent Plan response: sse_response_failed", reason: "sse_response_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

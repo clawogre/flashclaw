@@ -135,14 +135,6 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 		{"malformed arguments", "tool_call_invalid", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("ok", "read_file", "{}"), functionCall("bad", "read_file", "[1]"))
 		}},
-		{"unknown at end of large batch", "tool_unavailable", func(w http.ResponseWriter, _ *http.Request) {
-			batch := testToolBatch(0, 10)
-			batch = append(batch, functionCall("last", "private_tool_name", "{}"))
-			emitCompletion(w, batch...)
-		}},
-		{"tools disabled", "tool_calls_disabled", func(w http.ResponseWriter, _ *http.Request) {
-			emitCompletion(w, functionCall("one", "read_file", "{}"))
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -154,9 +146,7 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 				}
 			})
 			runner := &countTool{}
-			if tc.reason != "tool_calls_disabled" {
-				m.tools = runner
-			}
+			m.tools = runner
 			got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "Use a tool."}})
 			if got != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("outer: %w", err)) != tc.reason ||
 				strings.Contains(err.Error(), "private_tool_name") || runner.invocations.Load() != 0 || requests.Load() != 1 {
@@ -314,16 +304,27 @@ func TestCodexReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 						t.Fatalf("advertised %q", name)
 					}
 				}
-				if len(req.Input) != 5 || req.Input[1]["type"] != "function_call" || req.Input[1]["name"] != name ||
+				if len(req.Input) < 5 || req.Input[1]["type"] != "function_call" || req.Input[1]["name"] != name ||
 					req.Input[1]["arguments"] != args || req.Input[1]["call_id"] != "past" ||
 					req.Input[2]["type"] != "function_call_output" || req.Input[2]["call_id"] != "past" || req.Input[2]["output"] != output {
 					t.Fatalf("lost historical call/result: %+v", req.Input)
 				}
 				rec := httptest.NewRecorder()
-				if requests == 0 {
+				switch requests {
+				case 0:
 					emitCompletion(rec, followUpTestAnswer("Done"))
-				} else {
+				case 1:
 					emitCompletion(rec, functionCall("fresh", name, args))
+				case 2:
+					last := req.Input[len(req.Input)-1]
+					output, _ := last["output"].(string)
+					if last["type"] != "function_call_output" || last["call_id"] != "fresh" || !strings.Contains(output, "tool is not available") {
+						t.Errorf("missing rejected tool result: %+v", last)
+					}
+					emitCompletion(rec, followUpTestAnswer("Corrected"))
+				default:
+					t.Error("unexpected request")
+					rec.WriteHeader(http.StatusBadRequest)
 				}
 				requests++
 				return rec.Result(), nil
@@ -337,10 +338,10 @@ func TestCodexReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 			if got, err := m.Complete(ctx, messages); err != nil || got != "Done" {
 				t.Fatalf("replay returned %q, %v", got, err)
 			}
-			if got, err := m.Complete(ctx, messages); got != "" || !errors.Is(err, toolUnavailable) {
+			if got, err := m.Complete(ctx, messages); got != "Corrected" || err != nil {
 				t.Fatalf("fresh call returned %q, %v", got, err)
 			}
-			if requests != 2 || stub.invocations.Load() != 0 {
+			if requests != 3 || stub.invocations.Load() != 0 {
 				t.Fatalf("requests = %d, executions = %d", requests, stub.invocations.Load())
 			}
 		})
