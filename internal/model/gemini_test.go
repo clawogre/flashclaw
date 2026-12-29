@@ -433,6 +433,55 @@ func TestGeminiToolFreeRequestLimit(t *testing.T) {
 	})
 }
 
+func TestGeminiShellCompletionRespectsInlineWireLimit(t *testing.T) {
+	var size, posts int
+	var sentEvent bool
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		size, posts = len(raw), posts+1
+		sentEvent = bytes.Contains(raw, []byte("synthetic-job"))
+		require.True(t, bytes.Contains(raw, []byte(`"inlineData"`)), "fixture must include inline image data")
+		return copilotFixtureResponse(http.StatusOK, "text/event-stream", "data: "+geminiFixtureReply+"\n\n"), nil
+	})
+	p, err := g.NewModel("gemini-3-flash", "x")
+	require.NoError(t, err)
+	key := conversation.Key{ChatID: 38}
+	_, channels := storetest.Open(t, t.TempDir())
+	fixture := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	id, err := fixture.Images.Put(t.Context(), &pixels)
+	require.NoError(t, err)
+	session := conversation.New(p, fixture.History, key)
+	_, err = session.ReplyWithImageID(t.Context(), "fixture", id, fixture.Images)
+	require.NoError(t, err)
+	base := size
+	require.NoError(t, session.Reset(t.Context()))
+
+	claims := 0
+	ctx := conversation.WithRecordedShellCompletionSource(t.Context(), func(_ context.Context, _ int64, _ int) ([]conversation.ShellCompletion, error) {
+		claims++
+		return []conversation.ShellCompletion{{ID: "synthetic-job", State: "exited"}}, nil
+	})
+	for _, room := range []int{100, 1024} {
+		p.prompt = strings.Repeat("x", geminiInlineLimit-base-room+1)
+		_, err := session.ReplyWithImageID(ctx, "fixture", id, fixture.Images)
+		require.NoError(t, err)
+		require.LessOrEqual(t, size, geminiInlineLimit)
+		if room == 100 {
+			require.Zero(t, claims)
+			require.False(t, sentEvent)
+		} else {
+			require.Equal(t, 1, claims)
+			require.True(t, sentEvent)
+		}
+		require.NoError(t, session.Reset(t.Context()))
+	}
+	require.Equal(t, 3, posts)
+}
+
 func TestGeminiCancellation(t *testing.T) {
 	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected provider request")

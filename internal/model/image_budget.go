@@ -58,6 +58,26 @@ func (b ImageRequestBudget) CheckChat(size int, hasImages bool) error {
 // ToolResultOverflow is the bounded wire substitute; the original stays in history.
 const ToolResultOverflow = `{"error":"tool result exceeds size limit"}`
 
+// WireToolResult is an eligible replacement for a reserved result placeholder.
+type WireToolResult struct {
+	Position int
+	Output   string
+	Extra    int // Encoded byte delta relative to the placeholder.
+}
+
+// FitWireToolResults credits all shorter results before fitting larger ones in call order.
+func FitWireToolResults(remaining int, results []WireToolResult, apply func(WireToolResult)) {
+	for _, result := range results {
+		remaining -= min(0, result.Extra)
+	}
+	for _, result := range results {
+		if result.Extra <= remaining {
+			apply(result)
+			remaining -= max(0, result.Extra)
+		}
+	}
+}
+
 // WarnOutbound reports a large image POST at the transport boundary.
 func (b ImageRequestBudget) WarnOutbound(operation string, size, imageCount int) {
 	if b.Logger == nil || imageCount == 0 || size <= imageRequestWarnBytes {

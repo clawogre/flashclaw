@@ -369,7 +369,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return "", err
 		}
-		results := make([]string, len(calls))
+		fallback, _ := json.Marshal(model.ToolResultOverflow)
+		var bounded []model.WireToolResult
 		var terminal *tools.TerminalReply
 		var retrieved []*tools.RetrievedImage
 		for i := range calls {
@@ -400,8 +401,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			if result.Image != nil {
 				retrieved = append(retrieved, result.Image)
 				outputs[i]["output"] = output
+			} else if terminalIndex < 0 || i == terminalIndex {
+				wire, _ := json.Marshal(output)
+				bounded = append(bounded, model.WireToolResult{Position: i, Output: output, Extra: len(wire) - len(fallback)})
 			}
-			results[i] = output
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -421,18 +424,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				return "", err
 			}
 		}
-		remaining := m.imageBudget.Limit() - len(reserved)
-		fallback, _ := json.Marshal(model.ToolResultOverflow)
-		for i, result := range results {
-			if outputs[i]["output"] != model.ToolResultOverflow {
-				continue
-			}
-			wire, _ := json.Marshal(result)
-			if extra := len(wire) - len(fallback); extra <= remaining {
-				outputs[i]["output"] = result
-				remaining -= extra
-			}
-		}
+		model.FitWireToolResults(m.imageBudget.Limit()-len(reserved), bounded, func(result model.WireToolResult) {
+			outputs[result.Position]["output"] = result.Output
+		})
 	}
 	return "", ctx.Err()
 }

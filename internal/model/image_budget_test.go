@@ -25,6 +25,25 @@ func TestImageRequestBudgetBoundaries(t *testing.T) {
 	}
 }
 
+func TestFitWireToolResults(t *testing.T) {
+	for _, tc := range []struct {
+		deltas []int
+		want   []int
+	}{
+		{[]int{8, -44}, []int{0, 1}},
+		{[]int{-44, 8}, []int{0, 1}},
+		{[]int{8, 8, -8}, []int{0, 2}},
+	} {
+		var results []WireToolResult
+		for i, delta := range tc.deltas {
+			results = append(results, WireToolResult{Position: i, Extra: delta})
+		}
+		var applied []int
+		FitWireToolResults(0, results, func(result WireToolResult) { applied = append(applied, result.Position) })
+		require.Equal(t, tc.want, applied)
+	}
+}
+
 func TestWarnOutboundImageRequest(t *testing.T) {
 	core, logs := observer.New(zap.WarnLevel)
 	budget := ImageRequestBudget{Logger: zap.New(core)}

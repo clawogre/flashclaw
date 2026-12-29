@@ -273,7 +273,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return err
 		})
 		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
-		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, input.imageBudget.Limit, appendUser, func() ([]byte, error) {
+		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int { return input.wireLimit() }, appendUser, func() ([]byte, error) {
 			return encode(encodeBatch)
 		}, encodeBatch, encode)
 		if err != nil {
@@ -734,12 +734,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		return nil, err
 	}
 	var retrieved []*tools.RetrievedImage
-	type boundedResult struct {
-		position int
-		output   string
-		extra    int
-	}
-	var bounded []boundedResult
+	var bounded []WireToolResult
 	var terminal *tools.TerminalReply
 	for i := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
@@ -780,7 +775,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		if len(result.Output) <= maxToolResultBytes {
 			resultJSON, _ := json.Marshal(result.Output)
 			if len(resultJSON) <= maxToolResultBytes {
-				bounded = append(bounded, boundedResult{i, result.Output, len(resultJSON) - len(fallbackJSON)})
+				bounded = append(bounded, WireToolResult{i, result.Output, len(resultJSON) - len(fallbackJSON)})
 			}
 		}
 	}
@@ -800,13 +795,9 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		firstResult = len(input.Messages) - len(retrieved) - len(calls)
 	}
-	remaining := input.wireLimit() - len(body)
-	for _, result := range bounded {
-		if result.extra <= remaining {
-			input.Messages[firstResult+result.position].Content = &result.output
-			remaining -= result.extra
-		}
-	}
+	FitWireToolResults(input.wireLimit()-len(body), bounded, func(result WireToolResult) {
+		input.Messages[firstResult+result.Position].Content = &result.Output
+	})
 	return terminal, nil
 }
 
