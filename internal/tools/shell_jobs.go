@@ -93,8 +93,12 @@ type BackgroundShells struct {
 	resetEpoch map[conversation.Key]uint64
 	resetting  map[conversation.Key]bool
 	closed     bool
-	queryWakes map[conversation.ShellJobScope]map[chan struct{}]struct{}
+	queryWakes map[conversation.ShellJobScope]map[chan struct{}]shellExitWakes
 }
+
+// A query binding owns the IDs already used to wake that turn. BackgroundShells.mu
+// protects the set, so the live signal and persisted queue cannot wake on the same ID.
+type shellExitWakes map[string]struct{}
 
 type shellJobs interface {
 	ShellGeneration(context.Context, conversation.Key) (int64, error)
@@ -125,7 +129,7 @@ func newBackgroundShells(ctx context.Context, store shellJobs, workspace string,
 		lifetime:     ctx, store: store, workspace: workspace, logger: logger, wake: wake,
 		active: make(map[string]*activeShellJob), foreground: make(map[*activeShellJob]struct{}),
 		resetting: make(map[conversation.Key]bool), resetEpoch: make(map[conversation.Key]uint64),
-		queryWakes: make(map[conversation.ShellJobScope]map[chan struct{}]struct{}),
+		queryWakes: make(map[conversation.ShellJobScope]map[chan struct{}]shellExitWakes),
 	}
 }
 
@@ -151,8 +155,11 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 	if _, allowed := m.chatIDs[scope.ChatID]; !allowed {
 		return ctx
 	}
+	wakes := make(shellExitWakes)
 	ctx = withShellQuery(ctx, queryShell, func(ctx context.Context, id string) (conversation.ShellJob, error) {
-		return m.query(ctx, scope, id)
+		return m.queryWithStatus(ctx, scope, wakes, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+			return m.status(ctx, scope, id)
+		})
 	})
 	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: func(hasBase bool) bool {
 		return hasBase || (standalone != nil && standalone())
@@ -221,8 +228,9 @@ func (m *BackgroundShells) WithFeishuLiveShellQuery(ctx context.Context, scope c
 	}
 	def := queryShell
 	def.Description = "Get the state, exit code when available, and bounded stdout and stderr of a background shell job in this Feishu session. If it is running, wait up to 30 seconds for completion or a same-session event before returning the latest state and output. Use the ID from " + ExecCommandName + " or a shell completion event."
+	wakes := make(shellExitWakes)
 	return withShellQuery(ctx, def, func(ctx context.Context, id string) (conversation.ShellJob, error) {
-		return m.queryWithStatus(ctx, scope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+		return m.queryWithStatus(ctx, scope, wakes, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
 			if !authorized(ctx) {
 				return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
 			}
@@ -568,33 +576,43 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	return "", errors.New("shell handoff canceled")
 }
 
-func (m *BackgroundShells) query(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
-	return m.queryWithStatus(ctx, scope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
-		return m.status(ctx, scope, id)
-	})
-}
-
-func (m *BackgroundShells) watchShellExits(scope conversation.ShellJobScope) (<-chan struct{}, func()) {
+func (m *BackgroundShells) watchShellExits(scope conversation.ShellJobScope, seen shellExitWakes) (chan struct{}, func()) {
 	wake := make(chan struct{})
 	m.mu.Lock()
 	if m.queryWakes[scope] == nil {
-		m.queryWakes[scope] = make(map[chan struct{}]struct{})
+		m.queryWakes[scope] = make(map[chan struct{}]shellExitWakes)
 	}
-	m.queryWakes[scope][wake] = struct{}{}
+	m.queryWakes[scope][wake] = seen
 	m.mu.Unlock()
 	return wake, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		delete(m.queryWakes[scope], wake)
-		if len(m.queryWakes[scope]) == 0 {
-			delete(m.queryWakes, scope)
-		}
+		m.removeShellExitWatch(scope, wake)
 	}
 }
 
-func (m *BackgroundShells) queryWithStatus(ctx context.Context, scope conversation.ShellJobScope, status func(context.Context) (conversation.ShellJob, <-chan struct{}, error)) (conversation.ShellJob, error) {
+// removeShellExitWatch and wakeShellQuery are called with m.mu held.
+func (m *BackgroundShells) removeShellExitWatch(scope conversation.ShellJobScope, wake chan struct{}) {
+	delete(m.queryWakes[scope], wake)
+	if len(m.queryWakes[scope]) == 0 {
+		delete(m.queryWakes, scope)
+	}
+}
+
+func (m *BackgroundShells) wakeShellQuery(scope conversation.ShellJobScope, wake chan struct{}, id string) bool {
+	seen, watching := m.queryWakes[scope][wake]
+	if _, alreadyWoke := seen[id]; !watching || alreadyWoke {
+		return false
+	}
+	seen[id] = struct{}{}
+	close(wake)
+	m.removeShellExitWatch(scope, wake)
+	return true
+}
+
+func (m *BackgroundShells) queryWithStatus(ctx context.Context, scope conversation.ShellJobScope, seen shellExitWakes, status func(context.Context) (conversation.ShellJob, <-chan struct{}, error)) (conversation.ShellJob, error) {
 	// Register before the first snapshot so an exit during that read cannot be missed.
-	scopeDone, unwatch := m.watchShellExits(scope)
+	scopeDone, unwatch := m.watchShellExits(scope, seen)
 	defer unwatch()
 	job, done, err := status(ctx)
 	if ctx.Err() != nil {
@@ -616,12 +634,22 @@ func (m *BackgroundShells) queryWithStatus(ctx context.Context, scope conversati
 	observer, _ := ctx.Value(turnInputObserverKey{}).(turnInputObserver)
 	observe := observer.wait
 	if store, ok := m.store.(interface {
-		HasPendingShellExits(context.Context, conversation.ShellJobScope) (bool, error)
+		PendingShellExits(context.Context, conversation.ShellJobScope, int) ([]conversation.ShellCompletion, error)
 	}); ok {
 		observe = func(ctx context.Context) WaitReason {
-			// A previously queued exit can wake the query without claiming it.
-			if pending, err := store.HasPendingShellExits(ctx, scope); err == nil && pending {
-				return waitShellExit
+			m.mu.Lock()
+			// A page one larger than the seen set cannot hide an unseen ID.
+			limit := len(seen) + 1
+			m.mu.Unlock()
+			if pending, err := store.PendingShellExits(ctx, scope, limit); err == nil && ctx.Err() == nil {
+				m.mu.Lock()
+				for _, event := range pending {
+					if m.wakeShellQuery(scope, scopeDone, event.ID) {
+						m.mu.Unlock()
+						return ""
+					}
+				}
+				m.mu.Unlock()
 			}
 			if observer.wait != nil {
 				return observer.wait(ctx)
@@ -642,8 +670,6 @@ func (m *BackgroundShells) queryWithStatus(ctx context.Context, scope conversati
 	}
 	return conversation.ShellJob{}, errors.New("tool call canceled")
 }
-
-const waitShellExit WaitReason = "shell_exit"
 
 var errQueryInputReady = errors.New("shell query input ready")
 
@@ -793,7 +819,7 @@ func (m *BackgroundShells) finish(id string, job *activeShellJob, result convers
 	if queued && err == nil && m.wake != nil && m.lifetime.Err() == nil {
 		// Queries can read the saved state while the transport is notified.
 		m.mu.Lock()
-		m.signalShellExits(job.scope)
+		m.signalShellExits(job.scope, id)
 		m.mu.Unlock()
 		m.logger.Debug("background shell wake requested", zap.String("job_id", id), zap.String("route", "immediate"))
 		m.wake(job.scope.Key)
@@ -809,17 +835,16 @@ func (m *BackgroundShells) finish(id string, job *activeShellJob, result convers
 	delete(m.active, id)
 	close(job.done)
 	if signalExit {
-		m.signalShellExits(job.scope)
+		m.signalShellExits(job.scope, id)
 	}
 	m.mu.Unlock()
 }
 
 // signalShellExits is called with m.mu held.
-func (m *BackgroundShells) signalShellExits(scope conversation.ShellJobScope) {
+func (m *BackgroundShells) signalShellExits(scope conversation.ShellJobScope, id string) {
 	for wake := range m.queryWakes[scope] {
-		close(wake)
+		m.wakeShellQuery(scope, wake, id)
 	}
-	delete(m.queryWakes, scope)
 }
 
 func (m *BackgroundShells) recordExit(scope conversation.ShellJobScope, job conversation.ShellJob) (bool, error) {

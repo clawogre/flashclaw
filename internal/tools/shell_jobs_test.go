@@ -1386,19 +1386,36 @@ func TestQueryShellWakesOnScopedExitWithoutClaiming(t *testing.T) {
 	}
 	id, _, running := start(shellTestScope)
 	otherID, _, other := start(shellTestScope)
+	newID, _, next := start(shellTestScope)
 	foreignID, foreignJob, foreignProcess := start(foreign)
 
-	observing := make(chan struct{})
-	turn := shells.WithTools(ctx, shellTestScope, nil)
-	turn = WithTelegramWait(turn, func(ctx context.Context) WaitReason {
-		close(observing)
+	observing := make(chan struct{}, 1)
+	turn := WithTelegramWait(ctx, func(ctx context.Context) WaitReason {
+		select {
+		case observing <- struct{}{}:
+		case <-ctx.Done():
+		}
 		<-ctx.Done()
 		return ""
 	})
 	args := fmt.Sprintf(`{"id":%q}`, id)
 	result := make(chan string, 1)
-	go func() { result <- ForTurn(turn, nil).Execute(ctx, "query_command", args).Output }()
-	waitShellTest(t, ctx, observing)
+	set := ForTurn(shells.WithTools(turn, shellTestScope, nil), nil)
+	startQuery := func(set *TurnTools) {
+		go func() { result <- set.Execute(ctx, "query_command", args).Output }()
+	}
+	waitForObserver := func() {
+		t.Helper()
+		select {
+		case <-observing:
+		case output := <-result:
+			t.Fatalf("already observed exit woke query again: %s", output)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	startQuery(set)
+	waitForObserver()
 
 	close(foreignProcess.drain)
 	waitShellTest(t, ctx, foreignJob.done)
@@ -1425,11 +1442,35 @@ func TestQueryShellWakesOnScopedExitWithoutClaiming(t *testing.T) {
 		}
 	}
 	checkRunning(waitShellTest(t, ctx, result))
-	// The same exit is already queued for a later model checkpoint.
-	checkRunning(ForTurn(shells.WithTools(ctx, shellTestScope, nil), nil).Execute(ctx, "query_command", args).Output)
-	events, err := store.claimExits(ctx, shellTestScope, 2)
+	// Neither the live signal nor its still-unclaimed row can wake the same turn again.
+	startQuery(set)
+	waitForObserver()
+	close(next.drain)
+	checkRunning(waitShellTest(t, ctx, result))
+
+	// A new turn can observe queued exits, and seen queue heads do not hide later exits.
+	fresh := ForTurn(shells.WithTools(turn, shellTestScope, nil), nil)
+	checkRunning(fresh.Execute(ctx, "query_command", args).Output)
+	checkRunning(fresh.Execute(ctx, "query_command", args).Output)
+
+	startQuery(fresh)
+	waitForObserver()
+	close(running.drain)
+	var exited conversation.ShellJob
+	require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &exited))
+	require.Equal(t, id, exited.ID)
+	require.Equal(t, conversation.ShellExited, exited.State)
+
+	events, err := store.claimExits(ctx, shellTestScope, 3)
 	require.NoError(t, err)
-	require.Equal(t, []conversation.ShellCompletion{{ID: otherID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
+	require.ElementsMatch(t, []conversation.ShellCompletion{
+		{ID: otherID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7},
+		{ID: newID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7},
+		{ID: id, Name: "fixture", State: conversation.ShellExited, ExitCode: 7},
+	}, events)
+	events, err = store.claimExits(ctx, shellTestScope, 3)
+	require.NoError(t, err)
+	require.Empty(t, events)
 	events, err = store.claimExits(ctx, foreign, 2)
 	require.NoError(t, err)
 	require.Equal(t, []conversation.ShellCompletion{{ID: foreignID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
@@ -1472,7 +1513,7 @@ func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
 			}
 			output := make(chan result, 1)
 			go func() {
-				job, err := shells.queryWithStatus(turn, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+				job, err := shells.queryWithStatus(turn, shellTestScope, make(shellExitWakes), func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
 					return conversation.ShellJob{State: conversation.ShellRunning, Stdout: "fixture"}, jobDone, ctx.Err()
 				})
 				output <- result{job, err}
@@ -1502,7 +1543,7 @@ func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 		done := make(chan struct{})
 		read := 0
 		start := time.Now()
-		job, err := shells.queryWithStatus(ctx, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+		job, err := shells.queryWithStatus(ctx, shellTestScope, make(shellExitWakes), func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
 			read++
 			return conversation.ShellJob{
 				State:  conversation.ShellRunning,
