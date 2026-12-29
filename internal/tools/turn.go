@@ -209,7 +209,7 @@ func (t *TurnTools) WithoutShell(ctx context.Context) *TurnTools {
 func (t *TurnTools) Definitions() []Definition {
 	defs := t.definitions()
 	if t.shellDisabled {
-		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecShellName })
+		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecCommandName })
 	}
 	return defs
 }
@@ -231,7 +231,7 @@ func (t *TurnTools) definitions() []Definition {
 	if t.recoveryOwner != nil {
 		// Recovery Shell must be bound to a durable channel scope, not the
 		// bare workspace executor, even when a provider has a registry.
-		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecShellName })
+		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecCommandName })
 	}
 	for _, tool := range t.bound {
 		if t.recoveryOwner != nil && (tool.ctx.Err() != nil || tool.available != nil && !tool.available(t.HasBaseTool(tool.def.Name))) {
@@ -246,7 +246,7 @@ func (t *TurnTools) definitions() []Definition {
 
 // HasBaseTool reports whether a workspace capability is executable in this turn.
 func (t *TurnTools) HasBaseTool(name string) bool {
-	return t != nil && (!t.shellDisabled || name != ExecShellName) &&
+	return t != nil && (!t.shellDisabled || name != ExecCommandName) &&
 		t.base != nil && hasDefinition(t.base.Definitions(), name)
 }
 
@@ -309,7 +309,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 	if t.recoveryOwner != nil && !t.recoveryOwner(t.ctx) {
 		return skip("recovery_scope_unavailable", errors.New("the original conversation scope is no longer available"))
 	}
-	if t.shellDisabled && name == ExecShellName {
+	if t.shellDisabled && name == ExecCommandName {
 		return skip("shell_session_unavailable", errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))
 	}
 	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
@@ -350,7 +350,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		}
 		return result
 	}
-	if t.base != nil && (t.recoveryOwner == nil || name != ExecShellName) && (!t.telegram || t.HasBaseTool(name)) {
+	if t.base != nil && (t.recoveryOwner == nil || name != ExecCommandName) && (!t.telegram || t.HasBaseTool(name)) {
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stop := context.AfterFunc(t.ctx, cancel)

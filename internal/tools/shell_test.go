@@ -64,7 +64,7 @@ func TestRunShellPreservesConfiguredWorkspaceAlias(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(logical, "fixture"), []byte("relative file\n"), 0600))
 	registry := NewWithData(layout.WorkDir, layout.DataDir)
-	output := registry.Execute(t.Context(), "exec_shell", `{"command":"pwd; pwd -P; cat fixture","description":"Check logical and physical workspace paths"}`)
+	output := registry.Execute(t.Context(), "exec_command", `{"command":"pwd; pwd -P; cat fixture","description":"Check logical and physical workspace paths"}`)
 	var result shellResult
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
 	require.Equal(t, shellResult{Stdout: logical + "\n" + physical + "\nrelative file\n"}, result, output)
@@ -131,7 +131,7 @@ func TestRegistryRunsShell(t *testing.T) {
 	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3", Description: "Check registry shell dispatch"})
 	require.NoError(t, err)
 	var result shellResult
-	require.NoError(t, json.Unmarshal([]byte(r.Execute(t.Context(), "exec_shell", string(args))), &result))
+	require.NoError(t, json.Unmarshal([]byte(r.Execute(t.Context(), "exec_command", string(args))), &result))
 	if want := (shellResult{ExitCode: 3, Stdout: "registry ok"}); result != want {
 		t.Fatalf("got %#v, want %#v", result, want)
 	}
@@ -144,7 +144,7 @@ func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
 	var reports int
 	ctx := WithActivitySink(t.Context(), func(name, detail string) {
 		reports++
-		if name != "exec_shell" || detail != description {
+		if name != "exec_command" || detail != description {
 			t.Errorf("shell activity = %q %q; want only the trimmed description", name, detail)
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -156,7 +156,7 @@ func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
 		Description: " \u3000" + description + "  ",
 	})
 	require.NoError(t, err)
-	result := New(workspace).Execute(ctx, "exec_shell", string(args))
+	result := New(workspace).Execute(ctx, "exec_command", string(args))
 	if !strings.Contains(result, `"stdout":"private command output"`) || reports != 1 {
 		t.Fatalf("result = %s; shell reports = %d, want one report", result, reports)
 	}
@@ -173,7 +173,7 @@ func TestRegistryRejectsInvalidShellDescriptionBeforeReportingOrExecution(t *tes
 	r := New(workspace)
 	check := func(t *testing.T, args string) {
 		t.Helper()
-		if result := r.Execute(ctx, "exec_shell", args); !strings.Contains(result, `"error":`) {
+		if result := r.Execute(ctx, "exec_command", args); !strings.Contains(result, `"error":`) {
 			t.Fatalf("invalid shell description was accepted: %s", result)
 		}
 		if _, err := os.Stat(filepath.Join(workspace, "marker")); !os.IsNotExist(err) {

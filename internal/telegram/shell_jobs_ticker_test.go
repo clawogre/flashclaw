@@ -78,16 +78,16 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 			t.Fatalf("first request before firing = %+v", req.items)
 		}
 		fireTimer()
-		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "query_shell", pollArgs}}}
+		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "query_command", pollArgs}}}
 		req = waitTicker(t, ctx, requests)
 	}
 	checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
-	if !req.tools["exec_shell"] || !req.tools["query_shell"] {
+	if !req.tools["exec_command"] || !req.tools["query_command"] {
 		t.Fatalf("tool definitions with a live timer = %v", req.tools)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"poll", "query_shell", pollArgs},
-		{"launch", "exec_shell", launchArgs},
+		{"poll", "query_command", pollArgs},
+		{"launch", "exec_command", launchArgs},
 	}}
 	result := func(req tickerTestRequest, id string) string {
 		t.Helper()
@@ -117,7 +117,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	if pending, err := store.HasPendingTickerEvents(ctx, tickerTestKey); err != nil || pending {
 		t.Fatalf("timer checkpoint pending = %v, %v", pending, err)
 	}
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-launch", "exec_shell", launchArgs}}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-launch", "exec_command", launchArgs}}}
 	req = waitTicker(t, ctx, requests)
 	checkStarted(req, "still-launch")
 	pending, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 8)
@@ -143,11 +143,11 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	require.NotContains(t, progress, "existing output")
 	queue.enqueue(incoming{messageID: 2, text: "Run another fixture in the background"})
 	req = waitTicker(t, ctx, requests)
-	if !req.tools["exec_shell"] || req.items[len(req.items)-1].text != "Run another fixture in the background" {
+	if !req.tools["exec_command"] || req.items[len(req.items)-1].text != "Run another fixture in the background" {
 		t.Fatalf("fresh turn launch tools/input = %v, %+v", req.tools, req.items)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"fresh-launch", "exec_shell", `{"command":"exec sleep 30","description":"Local fixture"}`},
+		{"fresh-launch", "exec_command", `{"command":"exec sleep 30","description":"Local fixture"}`},
 	}}
 	req = waitTicker(t, ctx, requests)
 	var started conversation.ShellJob

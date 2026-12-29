@@ -60,13 +60,13 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			args, _ := json.Marshal(value)
 			return set.Execute(ctx, name, string(args))
 		}
-		query := func(id string) string { return run("query_shell", map[string]string{"id": id}).Output }
+		query := func(id string) string { return run("query_command", map[string]string{"id": id}).Output }
 		start := func(command string) string {
-			return run("exec_shell", tools.ShellArgs{Command: command, Description: "构建 RPM"}).Output
+			return run("exec_command", tools.ShellArgs{Command: command, Description: "构建 RPM"}).Output
 		}
 		hasStart := false
 		for _, def := range set.Definitions() {
-			if def.Name == "exec_shell" {
+			if def.Name == "exec_command" {
 				hasStart = true
 			}
 		}

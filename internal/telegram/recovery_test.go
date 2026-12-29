@@ -163,9 +163,9 @@ func TestRecoveryWorkerExecutesManagedShellInOriginalTopic(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 	first := waitTicker(t, ctx, requests)
-	require.True(t, first.tools["exec_shell"])
+	require.True(t, first.tools["exec_command"])
 	const command = `{"description":"Verify restart fixture","command":"printf 'scoped Telegram restart'"}`
-	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"recovery-shell", "exec_shell", command}}}
+	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"recovery-shell", "exec_command", command}}}
 	next := waitTicker(t, ctx, requests)
 	assert.Contains(t, shellFixtureToolResult(t, next, "recovery-shell"), `"stdout":"scoped Telegram restart"`)
 	next.reply <- tickerTestResponse{text: "recovered answer"}

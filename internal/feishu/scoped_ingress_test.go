@@ -217,7 +217,7 @@ func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 		},
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			if len(messages) != 0 && messages[len(messages)-1].Content == "query fixture" {
-				execution := tools.ForTurn(ctx, nil).Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, jobID))
+				execution := tools.ForTurn(ctx, nil).Execute(ctx, "query_command", fmt.Sprintf(`{"id":%q}`, jobID))
 				assert.Contains(t, execution.Output, `"state":"exited"`)
 			}
 			if conversation.HasTickerFirstRequestGate(ctx) {

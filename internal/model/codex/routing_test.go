@@ -233,14 +233,14 @@ func TestCodexSessionFallbackDisablesShellForTurn(t *testing.T) {
 				assert.Equal(t, id, body.CacheKey)
 				assert.NotEqual(t, persisted, id)
 				for _, def := range body.Tools {
-					assert.NotEqual(t, tools.ExecShellName, def.Name)
+					assert.NotEqual(t, tools.ExecCommandName, def.Name)
 				}
 				switch requests.Add(1) {
 				case 1:
 					ids <- id
 					store.recovered.Store(true)
 					emitCompletion(w,
-						functionCall("shell", tools.ExecShellName, `{"command":"printf ran > ran","description":"test marker"}`),
+						functionCall("shell", tools.ExecCommandName, `{"command":"printf ran > ran","description":"test marker"}`),
 						functionCall("read", "read_file", `{"path":"note"}`))
 				case 2:
 					ids <- id

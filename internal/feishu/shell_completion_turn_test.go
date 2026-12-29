@@ -260,12 +260,12 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if assert.NotNil(t, bound) && assert.Len(t, bound.Definitions(), 6) {
 						assert.Equal(t, "do_nothing", bound.Definitions()[0].Name)
 						assert.Equal(t, "manage_ticker", bound.Definitions()[1].Name)
-						assert.Equal(t, "query_shell", bound.Definitions()[2].Name)
+						assert.Equal(t, "query_command", bound.Definitions()[2].Name)
 						assert.Equal(t, "read_file", bound.Definitions()[3].Name)
 						assert.Equal(t, "write_file", bound.Definitions()[4].Name)
-						assert.Equal(t, "exec_shell", bound.Definitions()[5].Name)
+						assert.Equal(t, "exec_command", bound.Definitions()[5].Name)
 						const command = `{"description":"Verify scoped completion fixture","command":"printf 'scoped completion fixture'"}`
-						output := bound.Execute(ctx, "exec_shell", command).Output
+						output := bound.Execute(ctx, "exec_command", command).Output
 						if tc.revoke {
 							assert.Contains(t, output, "unavailable")
 							assert.NotContains(t, output, "scoped completion fixture")

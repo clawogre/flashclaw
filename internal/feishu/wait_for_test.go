@@ -152,7 +152,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				synctest.Wait()
 				require.Len(t, waitingRequests, 1)
 				require.Len(t, waitingRequests[0].Tools, 4)
-				assert.Equal(t, "query_shell", waitingRequests[0].Tools[0].Function.Name)
+				assert.Equal(t, "query_command", waitingRequests[0].Tools[0].Function.Name)
 				assert.Equal(t, "do_nothing", waitingRequests[0].Tools[1].Function.Name)
 				assert.Equal(t, "manage_ticker", waitingRequests[0].Tools[3].Function.Name)
 				def := waitingRequests[0].Tools[2].Function
