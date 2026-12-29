@@ -40,11 +40,17 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 				b.questions.close(ctx, scopeFor(b.cfg, in))
 			}
 			notice = "本会话已重置。"
+			var info string
+			if b.scoped != nil && b.scoped.History != nil {
+				info = chatcommands.ResetModelInfo(ctx, b.telemetry.ModelMenus, b.scoped.History, key)
+			}
 			if in.incognito {
-				if b.sendIncognitoMenu(ctx, in, key) == nil {
+				if b.sendIncognitoMenu(ctx, in, key, info) == nil {
 					return nil
 				}
 				notice = "无痕会话已创建，但选择卡发送失败。请重发 /new 无痕。"
+			} else {
+				notice += info
 			}
 		}
 	case chatcommands.Compact:

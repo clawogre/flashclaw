@@ -147,7 +147,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					}
 					replyText := "Unable to read the requested image"
 					if assert.Len(t, req.Tools, 5) {
-						assert.Equal(t, "query_shell", req.Tools[0].Function.Name)
+						assert.Equal(t, "query_command", req.Tools[0].Function.Name)
 						assert.Equal(t, "do_nothing", req.Tools[1].Function.Name)
 						tool := req.Tools[2].Function
 						assert.Equal(t, conversation.ImageRetrievalTool, tool.Name)

@@ -217,7 +217,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if shellDisabled && !conversation.IsIncognito(ctx) {
 		turnTools = turnTools.WithoutShell(ctx)
 		// Return a tool error if the provider sends a shell call anyway.
-		known[tools.ExecShellName] = true
+		known[tools.ExecCommandName] = true
 	}
 	if turnTools != nil {
 		defs := turnTools.Definitions()

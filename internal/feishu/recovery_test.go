@@ -510,15 +510,15 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				for _, def := range bound.Definitions() {
 					names = append(names, def.Name)
 				}
-				for _, name := range []string{"read_file", "write_file", "query_shell", "load_skill", "manage_ticker"} {
+				for _, name := range []string{"read_file", "write_file", "query_command", "load_skill", "manage_ticker"} {
 					assert.Contains(t, names, name)
 				}
 				if tc.sameVersion {
-					assert.NotContains(t, names, "exec_shell", "fixture has no scoped executor")
+					assert.NotContains(t, names, "exec_command", "fixture has no scoped executor")
 				} else {
-					assert.Contains(t, names, "exec_shell")
+					assert.Contains(t, names, "exec_command")
 					const command = `{"description":"Verify restart fixture","command":"printf 'scoped Feishu restart'"}`
-					output := bound.Execute(ctx, "exec_shell", command).Output
+					output := bound.Execute(ctx, "exec_command", command).Output
 					assert.Contains(t, output, `"stdout":"scoped Feishu restart"`)
 				}
 				assert.Contains(t, bound.Execute(ctx, "read_file", `{"path":"continuation.txt"}`).Output, "synthetic continuation")

@@ -174,7 +174,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 	}
 	checkFeishu := func(req request, hidden ...string) {
 		t.Helper()
-		require.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "query_shell", "ask_question", "do_nothing", "get_image", "import_image", "wait_for", "manage_ticker"}, names(req))
+		require.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "query_command", "ask_question", "do_nothing", "get_image", "import_image", "wait_for", "manage_ticker"}, names(req))
 		require.NotEmpty(t, req.Messages)
 		assert.Equal(t, "system", req.Messages[0].Role)
 		assert.Contains(t, req.Messages[0].Content, catalog)
@@ -250,7 +250,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText(tc.answer)}}, sent)
 
 		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group),
-			call("exec_shell", `{}`), func(req request) (string, error) {
+			call("exec_command", `{}`), func(req request) (string, error) {
 				last := req.Messages[len(req.Messages)-1]
 				if last.Role != "tool" || !strings.Contains(last.Content, "tool is not available") {
 					return "", fmt.Errorf("missing unavailable-tool result")

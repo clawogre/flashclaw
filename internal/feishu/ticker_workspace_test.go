@@ -63,7 +63,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			foreign := generatedid.New(generatedid.Job)
 			seedNamedFeishuShell(t, store, foreignMapping, foreign, "not this timer's job", 4)
 			query := func(ctx context.Context, id string) string {
-				return tools.ForTurn(ctx, nil).Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+				return tools.ForTurn(ctx, nil).Execute(ctx, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output
 			}
 			shell := shellFixtureArgs(t, "printf 'authorized fixture'")
 			const read = `{"path":"media/inbound/fixture.txt"}`
@@ -101,7 +101,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					for _, tool := range wire.Tools {
 						names = append(names, tool.Function.Name)
 					}
-					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker", "query_shell", "exec_shell"}, names)
+					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker", "query_command", "exec_command"}, names)
 					if !assert.NotEmpty(t, wire.Messages) {
 						return nil, errors.New("missing fixture messages")
 					}
@@ -123,7 +123,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 							cfg.GroupChatIDs[0] = "oc_revoked"
 							turn := tools.ForTurn(turnCtx, nil)
 							assert.Contains(t, query(turnCtx, owned), "shell job not found")
-							assert.Contains(t, turn.Execute(turnCtx, "exec_shell", shell).Output, "unavailable")
+							assert.Contains(t, turn.Execute(turnCtx, "exec_command", shell).Output, "unavailable")
 							assert.Contains(t, turn.Execute(turnCtx, "read_file", read).Output, "authorization unavailable")
 							assert.Contains(t, turn.Execute(turnCtx, "write_file", blockedWrite).Output, "authorization unavailable")
 							assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(turnCtx, "import_image", imageArgs).Output)
@@ -131,7 +131,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 						}
 						assert.Contains(t, query(turnCtx, owned), `"exit_code":17`)
 						assert.Contains(t, query(turnCtx, foreign), "shell job not found")
-						assert.Contains(t, tools.ForTurn(turnCtx, nil).Execute(turnCtx, "exec_shell", shell).Output, `"stdout":"authorized fixture"`)
+						assert.Contains(t, tools.ForTurn(turnCtx, nil).Execute(turnCtx, "exec_command", shell).Output, `"stdout":"authorized fixture"`)
 						return call("read_file", read)
 					}
 
@@ -199,7 +199,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					turn := tools.ForTurn(ctx, nil)
 					assert.Contains(t, query(ctx, owned), "shell job not found")
-					assert.Contains(t, turn.Execute(ctx, "exec_shell", shell).Output, "unavailable")
+					assert.Contains(t, turn.Execute(ctx, "exec_command", shell).Output, "unavailable")
 					assert.Contains(t, turn.Execute(ctx, "read_file", read).Output, "authorization unavailable")
 					assert.Contains(t, turn.Execute(ctx, "write_file", blockedWrite).Output, "authorization unavailable")
 					assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(ctx, "import_image", imageArgs).Output)
@@ -298,7 +298,7 @@ func TestFeishuClaimedTickerShellQueryDistinguishesStorageFailure(t *testing.T) 
 	var claimed int64
 	bound := b.bindTickerShell(ctx, session.Key, scope, func() int64 { return claimed })
 	query := func(id string) string {
-		return tools.ForTurn(bound, nil).Execute(bound, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+		return tools.ForTurn(bound, nil).Execute(bound, "query_command", fmt.Sprintf(`{"id":%q}`, id)).Output
 	}
 	assert.Contains(t, query(owned), "shell job not found")
 	claimed = 1

@@ -43,7 +43,7 @@ func TestShellCompletionOriginUsesPersistedToolTurn(t *testing.T) {
 	linked, standalone := generatedid.New(generatedid.Job), generatedid.New(generatedid.Job)
 	var rowID int64
 	model := sessionHistoryModel{complete: func(ctx context.Context, _ []conversation.Message) (string, error) {
-		round, err := conversation.RecordToolRound(ctx, "", []conversation.ToolCall{{ID: "fixture", Name: "exec_shell", Arguments: "{}"}})
+		round, err := conversation.RecordToolRound(ctx, "", []conversation.ToolCall{{ID: "fixture", Name: "exec_command", Arguments: "{}"}})
 		require.NoError(t, err)
 		rowID = conversation.PersistedToolTurn(ctx, key)
 		require.Positive(t, rowID)

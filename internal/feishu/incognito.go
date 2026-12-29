@@ -14,13 +14,13 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
-func incognitoCard(menu sqlite.IncognitoMenu, page int) string {
+func incognitoCard(menu sqlite.IncognitoMenu, page int, info string) string {
 	plain := func(text string) map[string]string { return map[string]string{"tag": "plain_text", "content": text} }
 	heading := promptmenu.Heading
 	if menu.Confirmed {
 		heading = promptmenu.Confirmed
 	}
-	elements := []map[string]any{{"tag": "div", "text": plain(heading)}}
+	elements := []map[string]any{{"tag": "div", "text": plain(heading + info)}}
 	for _, button := range promptmenu.Buttons(menu, page) {
 		elements = append(elements, map[string]any{"tag": "button", "type": "default", "text": plain(button.Label),
 			"behaviors": []any{map[string]any{"type": "callback", "value": map[string]string{"incognito": button.Data}}}})
@@ -29,7 +29,7 @@ func incognitoCard(menu sqlite.IncognitoMenu, page int) string {
 	return string(result)
 }
 
-func (b bot) sendIncognitoMenu(ctx context.Context, in incoming, key conversation.Key) error {
+func (b bot) sendIncognitoMenu(ctx context.Context, in incoming, key conversation.Key, info string) error {
 	menu, err := b.scoped.History.IncognitoMenu(ctx, key)
 	if err != nil {
 		return err
@@ -39,7 +39,7 @@ func (b bot) sendIncognitoMenu(ctx context.Context, in incoming, key conversatio
 	if b.menus == nil || b.menus.send == nil {
 		return errors.New("incognito card sender unavailable")
 	}
-	_, err = b.menus.send(req, in, "incognito_"+menu.Token, incognitoCard(menu, 0))
+	_, err = b.menus.send(req, in, "incognito_"+menu.Token, incognitoCard(menu, 0, info))
 	return err
 }
 
@@ -90,7 +90,7 @@ func (b bot) handleIncognitoCallback(ctx context.Context, evt *callback.CardActi
 		return warning("暂时无法保存提示词选择，请重试。")
 	}
 	if menu.Token != "" {
-		response.Card = &callback.Card{Type: "raw", Data: json.RawMessage(incognitoCard(menu, page))}
+		response.Card = &callback.Card{Type: "raw", Data: json.RawMessage(incognitoCard(menu, page, ""))}
 	}
 	return response
 }

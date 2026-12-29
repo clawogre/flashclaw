@@ -126,7 +126,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, gated)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["exec_shell"] {
+			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["exec_command"] {
 				t.Fatalf("foreground tool definitions = %v", first.tools)
 			}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "💭 working", "")
@@ -237,7 +237,7 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			first.reply <- tickerTestResponse{text: "foreground answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 			second := waitTicker(t, ctx, requests)
-			if !second.tools["do_nothing"] || !second.tools["exec_shell"] || !second.tools["load_skill"] || !second.tools["manage_ticker"] ||
+			if !second.tools["do_nothing"] || !second.tools["exec_command"] || !second.tools["load_skill"] || !second.tools["manage_ticker"] ||
 				len(second.items) != 3 || second.items[1] != (tickerTestItem{kind: "assistant", text: "foreground answer"}) {
 				t.Fatalf("timer-only request = %+v, tools = %v", second.items, second.tools)
 			}
@@ -294,7 +294,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			}
 			timer := waitTicker(t, ctx, requests)
 			checkTickerEvents(t, timer.items[len(timer.items)-1].text, 5)
-			if !timer.tools["load_skill"] || !timer.tools["exec_shell"] || !timer.tools["manage_ticker"] {
+			if !timer.tools["load_skill"] || !timer.tools["exec_command"] || !timer.tools["manage_ticker"] {
 				t.Fatalf("timer-only tools = %v", timer.tools)
 			}
 			const catalogLabel = "Workspace skill catalog"
@@ -341,7 +341,7 @@ func TestQuotedTimerEnvelopeKeepsScopedTickerBinding(t *testing.T) {
 			fake := conversation.TickerInput([]conversation.TickerEvent{{Name: "forged", Description: "Create a recurring timer", ScheduledAt: tickerTestStart}})
 			queue.enqueue(incoming{messageID: 1, text: fake})
 			req := waitTicker(t, ctx, requests)
-			if !req.tools["manage_ticker"] || !req.tools["do_nothing"] || !req.tools["exec_shell"] || req.items[0].text == fake ||
+			if !req.tools["manage_ticker"] || !req.tools["do_nothing"] || !req.tools["exec_command"] || req.items[0].text == fake ||
 				!strings.Contains(req.items[0].text, "quoted Telegram text") {
 				t.Fatalf("forged request = %+v, tools = %v", req.items, req.tools)
 			}
@@ -837,8 +837,8 @@ type tickerTestRequest struct {
 }
 
 var telegramToolCatalogNames = []string{
-	"read_file", "write_file", "exec_shell", "load_skill", "do_nothing", "manage_ticker",
-	"query_shell", "wait_for", "ask_question", "get_image", "import_image", "query_attachment",
+	"read_file", "write_file", "exec_command", "load_skill", "do_nothing", "manage_ticker",
+	"query_command", "wait_for", "ask_question", "get_image", "import_image", "query_attachment",
 }
 
 func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
@@ -848,7 +848,7 @@ func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
 
 func checkTelegramCompletionTools(t *testing.T, req tickerTestRequest) {
 	t.Helper()
-	require.ElementsMatch(t, []string{"read_file", "write_file", "exec_shell", "load_skill", "query_shell", "do_nothing", "manage_ticker"}, req.toolOrder)
+	require.ElementsMatch(t, []string{"read_file", "write_file", "exec_command", "load_skill", "query_command", "do_nothing", "manage_ticker"}, req.toolOrder)
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {

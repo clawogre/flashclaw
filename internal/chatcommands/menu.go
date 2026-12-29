@@ -45,6 +45,22 @@ func ProvidersFor(source interface{ ModelProviders() []string }, kind string) []
 }
 
 func CurrentModel(source ModelSource, ref, effort string) string {
+	return currentModel(source, ref, effort, "\n")
+}
+
+// ResetModelInfo appends model information without changing a completed reset's result.
+func ResetModelInfo(ctx context.Context, source ModelSource, store conversation.TopicModelStore, key conversation.Key) string {
+	if source == nil || store == nil {
+		return ""
+	}
+	ref, effort, err := store.TopicModel(ctx, key)
+	if err != nil {
+		return "\n\n无法读取当前模型选择。"
+	}
+	return "\n\n" + currentModel(source, ref, effort, "：")
+}
+
+func currentModel(source ModelSource, ref, effort, separator string) string {
 	mode := "固定选择"
 	unavailable := ""
 	if ref == "" {
@@ -58,7 +74,7 @@ func CurrentModel(source ModelSource, ref, effort string) string {
 	if effort == "" {
 		effort = "default"
 	}
-	return "当前模型（" + mode + "）\n" + LimitLabel(ref, 400) + "\n思考档位：" + LimitLabel(effort, 64) + unavailable
+	return "当前模型（" + mode + "）" + separator + LimitLabel(ref, 400) + "\n思考档位：" + LimitLabel(effort, 64) + unavailable
 }
 
 func Catalog(ctx context.Context, source ModelSource, id string) (string, []Action) {
