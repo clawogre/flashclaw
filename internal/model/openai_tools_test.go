@@ -185,7 +185,7 @@ func TestOpenAIRecoversUnadvertisedCallWithNoTools(t *testing.T) {
 			assert.Equal(t, "tool", result.Role)
 			assert.Equal(t, "lookup", result.ToolCallID)
 			if assert.NotNil(t, result.Content) {
-				assert.Contains(t, *result.Content, "tool is not available in this turn")
+				assert.JSONEq(t, `{"error":"tool is not available in this turn"}`, *result.Content)
 			}
 		}
 		return finalOpenAIResponse
@@ -288,13 +288,20 @@ func TestOpenAICorrectsToolCallsInSameTurn(t *testing.T) {
 
 func TestOpenAIAmbiguousToolMetadataDoesNotExecute(t *testing.T) {
 	batch := fakeOpenAIBatch(fakeOpenAICall("unambiguous", `{}`), fakeOpenAICall("ambiguous", `{}`))
-	batch = strings.Replace(batch, `"id":"ambiguous"`, `"id":"ambiguous","id":null`, 1)
-	p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return batch })
-	stub := &openAIToolStub{}
-	p.tools = stub
-	got, err := p.Complete(t.Context(), nil)
-	if got != "" || err == nil || err.Error() != "invalid model response" || len(stub.calls) != 0 || requests.Load() != 1 {
-		t.Fatalf("reply = %q, err = %v, calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
+	batch = strings.Replace(batch, `"id":"ambiguous"`, `"id":"ambiguous","id":"another"`, 1)
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tools=%t", enabled), func(t *testing.T) {
+			p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return batch })
+			stub := &openAIToolStub{}
+			if enabled {
+				p.tools = stub
+			}
+			got, err := p.Complete(t.Context(), nil)
+			require.EqualError(t, err, "invalid model response")
+			assert.Empty(t, got)
+			assert.Empty(t, stub.calls)
+			assert.EqualValues(t, 1, requests.Load())
+		})
 	}
 }
 

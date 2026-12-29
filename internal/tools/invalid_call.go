@@ -43,7 +43,7 @@ func ValidFunctionName(name string) bool {
 func UnadvertisedCall(ctx context.Context, call conversation.ToolCall, position int) TurnResult {
 	ReportInvalidToolCall(ctx, call.Name, call.Arguments)
 	conversation.LogToolExecution(ctx, call, position, "skipped", "tool_unavailable")
-	return TurnResult{Output: `{"error":"tool is not available in this turn; choose a tool from the current list"}`}
+	return TurnResult{Output: `{"error":"tool is not available in this turn"}`}
 }
 
 func withInvalidArgumentsReporter(ctx context.Context, report func()) context.Context {

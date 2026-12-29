@@ -296,7 +296,7 @@ func TestCodexRecoversUnadvertisedCallWithNoTools(t *testing.T) {
 					}
 				}
 				require.Len(t, outputs, 1)
-				require.Contains(t, outputs["lookup"], "tool is not available in this turn")
+				require.JSONEq(t, `{"error":"tool is not available in this turn"}`, outputs["lookup"])
 				emitCompletion(w, followUpTestAnswer("finished"))
 			})
 			key := conversation.Key{ChatID: 42}

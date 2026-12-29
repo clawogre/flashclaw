@@ -958,6 +958,12 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		err = jsonv2.Unmarshal(b, &result)
 	} else {
 		err = json.Unmarshal(b, &result)
+		if err == nil && operation == "model.complete" && len(result.Choices) != 0 {
+			// Keep legacy text compatibility, but never adopt ambiguous tool metadata.
+			if calls, _ := result.Choices[0].toolCalls(); len(calls) != 0 {
+				err = jsonv2.Unmarshal(b, &result)
+			}
+		}
 	}
 	if err != nil {
 		logOpenAIDecodeFailure(attempt, b, err)
