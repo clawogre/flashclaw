@@ -34,8 +34,6 @@ var (
 	ErrProtocol    = errors.New("invalid or incomplete Codex response")
 )
 
-const maxCodexRequestBytes = 2 << 20
-
 // Model implements Responses inference with explicit conversation input.
 type Model struct {
 	session         *Session
@@ -258,18 +256,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			request := maps.Clone(req)
 			request["input"] = candidate
 			_, err := m.encodeRequest(request, len(imageParts) != 0)
-			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
+			if model.IsLocalImageOverflow(err) || errors.Is(err, model.ErrChatRequestTooLarge) {
 				return conversation.TickerRequestOverBudget(err)
 			}
 			return err
 		})
 		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
-		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int {
-			if len(imageParts) != 0 {
-				return m.imageBudget.Limit()
-			}
-			return maxCodexRequestBytes
-		}, appendFollowUps, func() ([]byte, error) {
+		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, m.imageBudget.Limit, appendFollowUps, func() ([]byte, error) {
 			return recoverRoom(encode)
 		}, encode, recoverRoom)
 		if err != nil {
@@ -325,11 +318,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}
-		historyCalls := codexHistoryCalls(calls)
-		record, err := conversation.RecordToolRound(ctx, completed.text, historyCalls)
-		if err != nil {
-			return "", err
-		}
 		// Keep the provider's continuation items in memory and pair outputs by call_id.
 		wireIDs := make([]string, 0, len(calls))
 		for _, item := range completed.output {
@@ -362,6 +350,27 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if terminalIndex >= 0 {
 			skippedForTerminal = tools.SkipTerminalPeers(calls[terminalIndex].Name)
 		}
+		// Reserve every tool output on the actual wire before dispatching any call.
+		outputs := make([]map[string]string, len(wireIDs))
+		for i, id := range wireIDs {
+			output := model.ToolResultOverflow
+			if terminalIndex >= 0 && i != terminalIndex {
+				output = skippedForTerminal
+			}
+			outputs[i] = functionOutput(id, output)
+			input = append(input, outputs[i])
+		}
+		reserved, err := recoverRoom(encode)
+		if err != nil {
+			return "", err
+		}
+		historyCalls := codexHistoryCalls(calls)
+		record, err := conversation.RecordToolRound(ctx, completed.text, historyCalls)
+		if err != nil {
+			return "", err
+		}
+		fallback, _ := json.Marshal(model.ToolResultOverflow)
+		var bounded []model.WireToolResult
 		var terminal *tools.TerminalReply
 		var retrieved []*tools.RetrievedImage
 		for i := range calls {
@@ -395,8 +404,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			if result.Image != nil {
 				retrieved = append(retrieved, result.Image)
+				outputs[i]["output"] = output
+			} else if terminalIndex < 0 || i == terminalIndex {
+				wire, _ := json.Marshal(output)
+				bounded = append(bounded, model.WireToolResult{Position: i, Output: output, Extra: len(wire) - len(fallback)})
 			}
-			input = append(input, functionOutput(wireIDs[i], output))
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -410,6 +422,15 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			imageParts[len(input)] = urls
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
+		if len(retrieved) != 0 {
+			reserved, err = recoverRoom(encode)
+			if err != nil {
+				return "", err
+			}
+		}
+		model.FitWireToolResults(m.imageBudget.Limit()-len(reserved), bounded, func(result model.WireToolResult) {
+			outputs[result.Position]["output"] = result.Output
+		})
 	}
 	return "", ctx.Err()
 }
@@ -447,8 +468,6 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 	return nil
 }
 
-var errCodexRequestTooLarge = errors.New("request exceeds the Codex size limit")
-
 func marshalRequest(req map[string]any) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -462,12 +481,8 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	if hasImages {
-		if err := m.imageBudget.Check(len(b)); err != nil {
-			return nil, err
-		}
-	} else if len(b) > maxCodexRequestBytes {
-		return nil, &conversation.RequestBudgetExceeded{Cause: errCodexRequestTooLarge, Check: "codex_request_wire", Unit: "bytes", Value: int64(len(b)), Limit: maxCodexRequestBytes}
+	if err := m.imageBudget.CheckChat(len(b), hasImages); err != nil {
+		return nil, err
 	}
 	return b, nil
 }

@@ -37,7 +37,7 @@ func TestPrefixRecoveryLogsTheActualBudgetComparison(t *testing.T) {
 	require.Greater(t, len(wire), 64)
 	tickerInput := input
 	tickerInput.imageBudget.MaxBytes = len(wire)
-	_, err = tickerInput.encodeForBudget(true)
+	_, err = tickerInput.encode()
 	require.NoError(t, err)
 	tickerInput.Messages = append(tickerInput.Messages, openAIMessage{Role: "user", Content: new("fixture timer event")})
 	tickerWire, err := tickerInput.marshalWireRequest()
@@ -52,11 +52,11 @@ func TestPrefixRecoveryLogsTheActualBudgetComparison(t *testing.T) {
 			return budget.CheckImageTokens("unknown", parts, "fixture", func(string) (int64, bool) { return 70, true })
 		}},
 		{"serialized native image", "image_request_over_budget", "image_request_wire", "bytes", len(wire), 64, func() error {
-			_, err := input.encodeForBudget(true)
+			_, err := input.encode()
 			return err
 		}},
 		{"timer event candidate", "timer_event_request_room", "image_request_wire", "bytes", len(tickerWire), len(wire), func() error {
-			_, err := tickerInput.encodeForBudget(true)
+			_, err := tickerInput.encode()
 			if err == nil {
 				return nil
 			}

@@ -164,10 +164,9 @@ func (r *openAIRequest) appendGeminiHistory(message conversation.Message) {
 }
 
 var (
-	errGeminiStream          = errors.New("invalid or incomplete Gemini stream")
-	errGeminiMalformedFrame  = fmt.Errorf("%w: malformed JSON frame", errGeminiStream)
-	errGeminiProviderFrame   = fmt.Errorf("%w: provider error frame", errGeminiStream)
-	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
+	errGeminiStream         = errors.New("invalid or incomplete Gemini stream")
+	errGeminiMalformedFrame = fmt.Errorf("%w: malformed JSON frame", errGeminiStream)
+	errGeminiProviderFrame  = fmt.Errorf("%w: provider error frame", errGeminiStream)
 )
 
 func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, imageCount int,

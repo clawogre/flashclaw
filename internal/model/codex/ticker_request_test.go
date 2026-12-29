@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -86,6 +87,8 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
+	const wireLimit = 2 << 20
+	m.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: wireLimit})
 	session := conversation.New(m, bound, key)
 
 	for _, failure := range []string{"encoded batch too large", "revoked before commit"} {
@@ -97,7 +100,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 				}
 				if failure == "encoded batch too large" {
 					// The base history fits. The real encoder rejects its appended input.
-					return input + strings.Repeat("x", maxCodexRequestBytes), commit, nil
+					return input + strings.Repeat("x", wireLimit), commit, nil
 				}
 				return input, func(ctx context.Context) (int64, error) {
 					authorized = false
@@ -106,7 +109,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			})
 			authorized = true
 			if failure == "encoded batch too large" {
-				require.ErrorIs(t, err, errCodexRequestTooLarge)
+				require.ErrorIs(t, err, model.ErrChatRequestTooLarge)
 			} else {
 				require.ErrorIs(t, err, sqlite.ErrNotFound)
 			}

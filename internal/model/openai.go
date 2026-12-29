@@ -24,7 +24,6 @@ import (
 
 const (
 	maxResponseBytes        = 1 << 20
-	maxToolRequestBytes     = 1 << 20
 	maxToolResultBytes      = 256 << 10
 	errorBodyTimeout        = 250 * time.Millisecond
 	providerOriginalTimeout = 15 * time.Second
@@ -268,15 +267,13 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			candidate := input
 			candidate.Messages = append(candidate.Messages, openAIMessage{Role: "user", Content: &text})
 			_, err := candidate.encode()
-			if IsLocalImageOverflow(err) || errors.Is(err, errOpenAIToolRequestTooLarge) || errors.Is(err, errGeminiRequestTooLarge) {
+			if IsLocalImageOverflow(err) || errors.Is(err, ErrChatRequestTooLarge) {
 				return conversation.TickerRequestOverBudget(err)
 			}
 			return err
 		})
 		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
-		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int {
-			return input.requestLimit(len(imageParts) != 0)
-		}, appendUser, func() ([]byte, error) {
+		body, err := conversation.PrepareModelRequestWithMessages(requestCtx, func() int { return input.wireLimit() }, appendUser, func() ([]byte, error) {
 			return encode(encodeBatch)
 		}, encodeBatch, encode)
 		if err != nil {
@@ -425,8 +422,6 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	}
 	return summary, err
 }
-
-var errOpenAIToolRequestTooLarge = errors.New("model tool request exceeds size limit")
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
 
@@ -590,18 +585,12 @@ func (r *openAIRequest) setImages(index int, text string, urls []vision.ModelIma
 	r.images[index] = parts
 }
 
-func (r openAIRequest) encode() ([]byte, error) {
-	return r.encodeForBudget(len(r.images) != 0)
-}
-
-func (r openAIRequest) requestLimit(hasImages bool) int {
-	if hasImages {
-		if r.gemini {
-			return min(r.imageBudget.Limit(), geminiInlineLimit)
-		}
-		return r.imageBudget.Limit()
+// Native Gemini retains its provider limit for requests with inline images.
+func (r openAIRequest) wireLimit() int {
+	if r.gemini && len(r.images) != 0 {
+		return min(r.imageBudget.Limit(), geminiInlineLimit)
 	}
-	return maxToolRequestBytes
+	return r.imageBudget.Limit()
 }
 
 func (r openAIRequest) encodeSummary(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
@@ -675,24 +664,17 @@ func (r openAIRequest) marshalWireRequest() ([]byte, error) {
 	return body, nil
 }
 
-func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
+func (r openAIRequest) encode() ([]byte, error) {
 	body, err := r.marshalWireRequest()
 	if err != nil {
 		return nil, err
 	}
-	if hasImages {
-		if err := r.imageBudget.Check(len(body)); err != nil {
-			return nil, err
-		}
-		if r.gemini && len(body) > geminiInlineLimit {
-			return nil, &conversation.RequestBudgetExceeded{Cause: &LocalImageRequestOverflow{}, Check: "gemini_inline_wire", Unit: "bytes", Value: int64(len(body)), Limit: geminiInlineLimit}
-		}
-	} else if limit := r.requestLimit(false); (r.gemini || len(r.Tools) > 0) && len(body) > limit {
-		cause := errOpenAIToolRequestTooLarge
-		if r.gemini {
-			cause = errGeminiRequestTooLarge
-		}
-		return nil, &conversation.RequestBudgetExceeded{Cause: cause, Check: "text_request_wire", Unit: "bytes", Value: int64(len(body)), Limit: int64(limit)}
+	hasImages := len(r.images) != 0
+	if err := r.imageBudget.CheckChat(len(body), hasImages); err != nil {
+		return nil, err
+	}
+	if hasImages && r.gemini && len(body) > geminiInlineLimit {
+		return nil, &conversation.RequestBudgetExceeded{Cause: &LocalImageRequestOverflow{}, Check: "gemini_inline_wire", Unit: "bytes", Value: int64(len(body)), Limit: geminiInlineLimit}
 	}
 	return body, nil
 }
@@ -721,7 +703,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	input.Messages = append(input.Messages, message)
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
-	fallback := `{"error":"tool result exceeds size limit"}`
+	fallback := ToolResultOverflow
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
 		return allowed[call.Function.Name] && turnTools.IsTerminal(call.Function.Name)
 	})
@@ -736,21 +718,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
-	// A pending lookup can justify reserving a larger request envelope,
-	// but only actual image parts can trigger recovery.
-	var body []byte
-	var err error
-	if len(input.images) != 0 {
-		body, err = encode(func() ([]byte, error) { return input.encode() })
-	} else {
-		mayRetrieve := terminalIndex < 0 && input.imageBudget.Limit() > maxToolRequestBytes && slices.ContainsFunc(calls, func(call openAIToolCall) bool {
-			return call.Function.Name == conversation.ImageRetrievalTool
-		})
-		body, err = input.encodeForBudget(mayRetrieve)
-		if _, ok := errors.AsType[*LocalImageRequestOverflow](err); ok {
-			err = errOpenAIToolRequestTooLarge
-		}
-	}
+	body, err := encode(func() ([]byte, error) { return input.encode() })
 	if err != nil {
 		return nil, err
 	}
@@ -762,12 +730,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		return nil, err
 	}
 	var retrieved []*tools.RetrievedImage
-	type boundedResult struct {
-		position int
-		output   string
-		extra    int
-	}
-	var bounded []boundedResult
+	var bounded []WireToolResult
 	var terminal *tools.TerminalReply
 	for i := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
@@ -806,23 +769,15 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		if result.Image != nil {
 			retrieved = append(retrieved, result.Image)
+			// The reference and the typed image form one result; keep them together.
+			input.Messages[firstResult+i].Content = &result.Output
+			continue
 		}
-		if result.Image != nil || len(result.Output) <= maxToolResultBytes {
+		if len(result.Output) <= maxToolResultBytes {
 			resultJSON, _ := json.Marshal(result.Output)
-			if result.Image != nil || len(resultJSON) <= maxToolResultBytes {
-				bounded = append(bounded, boundedResult{i, result.Output, len(resultJSON) - len(fallbackJSON)})
+			if len(resultJSON) <= maxToolResultBytes {
+				bounded = append(bounded, WireToolResult{i, result.Output, len(resultJSON) - len(fallbackJSON)})
 			}
-		}
-	}
-	// Preserve bounded outputs on visual requests and let exact serialization
-	// recover the space taken by old history. For text, keep the usual
-	// remaining-transcript limit and fallback behavior.
-	visual := len(input.images) != 0 || len(retrieved) != 0
-	remaining := maxToolRequestBytes - len(body)
-	for _, result := range bounded {
-		if visual || result.extra <= remaining {
-			input.Messages[firstResult+result.position].Content = &result.output
-			remaining -= result.extra
 		}
 	}
 	// Chat Completions tool results must remain text. Add the labeled image
@@ -834,6 +789,16 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		input.setImages(index, image.Label(), urls)
 		(*imageParts)[index] = urls
 	}
+	if len(retrieved) != 0 && terminal == nil {
+		body, err = encode(func() ([]byte, error) { return input.encode() })
+		if err != nil {
+			return nil, err
+		}
+		firstResult = len(input.Messages) - len(retrieved) - len(calls)
+	}
+	FitWireToolResults(input.wireLimit()-len(body), bounded, func(result WireToolResult) {
+		input.Messages[firstResult+result.Position].Content = &result.Output
+	})
 	return terminal, nil
 }
 
