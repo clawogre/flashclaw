@@ -249,9 +249,17 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 
 		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText(tc.answer)}}, sent)
 
-		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("exec_shell", `{}`))
+		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group),
+			call("exec_shell", `{}`), func(req request) (string, error) {
+				last := req.Messages[len(req.Messages)-1]
+				if last.Role != "tool" || !strings.Contains(last.Content, "tool is not available") {
+					return "", fmt.Errorf("missing unavailable-tool result")
+				}
+				return finalBody("Tool unavailable"), nil
+			})
 		checkFeishu(reqs[0], hidden...)
-		assert.Empty(t, sent)
+		checkFeishu(reqs[1], hidden...)
+		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText("Tool unavailable")}}, sent)
 	}
 
 	reqs, sent := run(event("oc_otherprivate", "om_otherprivate", "Start another private chat", false), final("New private chat"))

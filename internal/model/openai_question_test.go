@@ -27,7 +27,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 		{name: "invalid argument JSON", firstArgs: `{"question":`, wantErr: errInvalidOpenAIToolCall},
 		{name: "non-object arguments", firstArgs: `[]`, wantErr: errInvalidOpenAIToolCall},
 		{name: "invalid options then correction", firstArgs: `{"question":"Choose a plan","options":["Fast"],"mode":"single"}`, toolError: "provide 2 to 8 options"},
-		{name: "unavailable", firstArgs: valid, wantErr: errInvalidOpenAIToolCall, unavailable: true},
+		{name: "unavailable", firstArgs: valid, unavailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			question := fakeOpenAICall("question", tc.firstArgs)
@@ -63,6 +63,15 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 					}
 					body = strings.Replace(fakeOpenAIBatch(calls...), `"content":null`, `"content":"duplicate prose"`, 1)
 				case 2:
+					if tc.unavailable {
+						require.Len(t, req.Messages, 5)
+						rejected := req.Messages[4]
+						require.Equal(t, "question", rejected.ToolCallID)
+						require.NotNil(t, rejected.Content)
+						require.Contains(t, *rejected.Content, "tool is not available")
+						body = finalOpenAIResponse
+						break
+					}
 					if tc.toolError == "" || len(req.Messages) != 6 {
 						t.Fatalf("unexpected tool continuation: %+v", req.Messages)
 					}
@@ -89,7 +98,9 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 			p.tools = stub
 			ctx := t.Context()
 			ctx = conversation.WithFinalReplyPartsFilter(ctx, func(prefix, text string) string {
-				t.Error("terminal question entered the final reply filter")
+				if !tc.unavailable {
+					t.Error("terminal question entered the final reply filter")
+				}
 				return prefix + text
 			})
 			staged := 0
@@ -103,7 +114,15 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				})
 			}
 			got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Plan this"}})
-			require.Len(t, stub.calls, 0, "a sibling tool executed")
+			if tc.unavailable {
+				require.NoError(t, err)
+				require.Equal(t, "plain answer", got)
+				require.Equal(t, 2, requests)
+				require.Zero(t, staged)
+				require.Equal(t, []string{"{}"}, stub.calls)
+				return
+			}
+			require.Empty(t, stub.calls, "a sibling tool executed")
 			if tc.wantErr != nil {
 				if got != "" || !errors.Is(err, tc.wantErr) || requests != 1 || staged != 0 {
 					t.Fatalf("reply=%q err=%v requests=%d staged=%d, want only %v", got, err, requests, staged, tc.wantErr)
