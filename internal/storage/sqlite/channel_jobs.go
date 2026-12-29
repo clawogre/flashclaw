@@ -112,14 +112,16 @@ func (j *ChannelJobs) RecordShellExit(ctx context.Context, scope conversation.Sh
 	return err == nil, err
 }
 
-// HasPendingShellExits observes the current generation's unclaimed exits.
-func (j *ChannelJobs) HasPendingShellExits(ctx context.Context, scope conversation.ShellJobScope) (bool, error) {
+// PendingShellExits reads unclaimed exits in this bound generation without delivering them.
+func (j *ChannelJobs) PendingShellExits(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
 	h, err := j.history(ctx, scope.Key)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	events, err := h.store.PendingJobExits(ctx, h.scope, scope.Generation, 1)
-	return len(events) != 0, err
+	if err := h.store.check(h.scope); err != nil {
+		return nil, err
+	}
+	return shellEvents(ctx, h.store.queries, h.scope.id, scope.Generation, limit)
 }
 
 func (h *TextHistory) ClaimShellExits(ctx context.Context, scope conversation.ShellJobScope, id int64, limit int) (int64, []conversation.ShellCompletion, error) {
