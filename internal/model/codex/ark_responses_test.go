@@ -69,6 +69,7 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 			require.Contains(t, string(req.Input), `"call_id":"one"`)
 			require.Contains(t, string(req.Input), "opaque-fixture")
 			require.NotContains(t, string(req.Input), line)
+			w.Header().Set("Content-Type", "text/event-stream")
 			summaryTestEvents(w, `{"type":"response.reasoning_text.delta","item_id":"r2","delta":"unused fixture"}`)
 			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r2", "summary": []map[string]string{{"type": "summary_text", "text": "public fixture"}}}, followUpTestAnswer("done"))
 		case 3, 4:
@@ -115,11 +116,9 @@ func TestArkResponsesPreservesFailure(t *testing.T) {
 				case "invalid tool arguments envelope":
 					emitCompletion(w, functionCall("one", "read_file", "[]"))
 				case "stream failure":
-					event, err := json.Marshal(map[string]any{"type": "response.failed", "response": map[string]any{
+					sse(w, map[string]any{"type": "response.failed", "response": map[string]any{
 						"error": map[string]string{"message": tc.original}, "encrypted_content": "opaque-fixture",
 					}})
-					require.NoError(t, err)
-					summaryTestEvents(w, string(event))
 				default:
 					w.WriteHeader(http.StatusBadGateway)
 					_, err := w.Write([]byte(tc.original))

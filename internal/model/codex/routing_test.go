@@ -132,25 +132,31 @@ func TestCodexTurnRouting(t *testing.T) {
 }
 
 func TestCodexCapturesTurnStateAtSSEDispatch(t *testing.T) {
+	const stream = "data: " + summaryTestFinal + "\n\n"
 	for _, tc := range []struct {
 		name, contentType, body string
 		status                  int
 		want                    string
 	}{
 		{"declared SSE", "text/event-stream", "data: invalid JSON\n\n", http.StatusOK, "offered"},
-		{"SSE by framing", "text/plain", "data: invalid JSON\n\n", http.StatusOK, "offered"},
-		{"non-stream response", "text/plain", "not an SSE stream", http.StatusOK, ""},
+		{"plain SSE data", "text/plain", stream, http.StatusOK, ""},
+		{"missing type with event", "", "event: message\n" + stream, http.StatusOK, ""},
+		{"plain SSE comment", "text/plain", ": keepalive\n\n" + stream, http.StatusOK, ""},
 		{"non-200 response", "text/event-stream", "data: invalid JSON\n\n", http.StatusBadRequest, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routing := turnRouting{}
-			header := make(http.Header)
-			header.Set("Content-Type", tc.contentType)
-			header.Set(turnStateHeader, "offered")
+			header := http.Header{http.CanonicalHeaderKey(turnStateHeader): {"offered"}}
+			if tc.contentType != "" {
+				header.Set("Content-Type", tc.contentType)
+			}
 			resp := &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(tc.body))}
 			_, err := readResponse(resp, responseOptions{routing: &routing})
 			require.Error(t, err)
 			assert.Equal(t, tc.want, routing.state)
+			if tc.status == http.StatusOK && tc.want == "" {
+				assert.ErrorIs(t, err, sseExpectedStream)
+			}
 		})
 	}
 }

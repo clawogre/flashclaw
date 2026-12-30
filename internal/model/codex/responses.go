@@ -934,16 +934,8 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
-	var stream io.Reader = resp.Body
 	if mt != "text/event-stream" {
-		// Accept a rewritten content type only if the body starts with SSE framing.
-		body := bufio.NewReader(resp.Body)
-		b, err := body.Peek(8)
-		options.generation.Interrupted(err)
-		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
-			return completion{}, sseExpectedStream
-		}
-		stream = body
+		return completion{}, sseExpectedStream
 	}
 	if routing := options.routing; routing != nil && routing.state == "" {
 		for _, value := range resp.Header.Values(turnStateHeader) {
@@ -953,7 +945,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			}
 		}
 	}
-	return readCompletion(stream, options)
+	return readCompletion(resp.Body, options)
 }
 
 const (
