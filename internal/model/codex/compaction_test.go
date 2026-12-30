@@ -287,6 +287,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				}
 				_, answer, _ := strings.Cut(dataURL, ",")
 				if backend == "codex" {
+					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = fmt.Fprint(w, reasoningFrames)
 					emitCompletion(w, followUpTestAnswer(answer))
 				} else {
@@ -354,6 +355,7 @@ func TestResponsesAutomaticCompactionWithReasoning(t *testing.T) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		if body.Instructions == conversation.CompactionPrompt {
 			compactions++
+			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, reasoningFrames)
 			emitCompletion(w, followUpTestAnswer("saved facts"))
 			return
