@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,22 +142,14 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 		t.Run(fmt.Sprintf("summary=%t", withSummary), func(t *testing.T) {
 			var requests atomic.Int32
 			fixture := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
-				firstWithSummary := requests.Add(1) == 1 && withSummary
+				requests.Add(1)
 				want := map[string]string{"effort": " XHIGH "}
-				if firstWithSummary {
+				if withSummary {
 					want["summary"] = "auto"
 				}
 				var req struct{ Reasoning map[string]string }
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !reflect.DeepEqual(req.Reasoning, want) {
 					t.Errorf("reasoning = %v, want %v (decode: %v)", req.Reasoning, want, err)
-				}
-				if firstWithSummary {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusBadRequest)
-					if _, err := fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`); err != nil {
-						t.Errorf("write fixture response: %v", err)
-					}
-					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				summaryTestEvents(w,
@@ -169,9 +160,7 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 			require.NoError(t, err)
 			var parts []string
 			ctx := t.Context()
-			wantRequests := int32(1)
 			if withSummary {
-				wantRequests++
 				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { parts = append(parts, text) })
 			}
 			if got, err := summaryTestComplete(ctx, m); err != nil || got != "final answer" {
@@ -182,100 +171,30 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 			} else {
 				require.Empty(t, parts)
 			}
-			if got := requests.Load(); got != wantRequests {
-				t.Fatalf("requests = %d, want %d", got, wantRequests)
-			}
+			require.EqualValues(t, 1, requests.Load())
 		})
 	}
 }
 
-func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *testing.T) {
-	const unsupported = `{"error":{"code":"unsupported_parameter","param":"reasoning.summary","message":"private rejection"}}`
-	for _, tc := range []struct {
-		name       string
-		status     int
-		mime, body string
-		retry      bool
-		failRetry  bool
-		wantError  error
-	}{
-		{name: "400", status: 400, body: unsupported, retry: true},
-		{name: "422", status: 422, body: unsupported, retry: true},
-		{name: "fallback once only", status: 400, body: unsupported, retry: true, failRetry: true},
-		{name: "generic message mentions option", status: 400, body: `{"error":{"message":"private reason about reasoning.summary"}}`},
-		{name: "different parameter", status: 422, body: `{"error":{"param":"reasoning.effort"}}`},
-		{name: "similarly named parameter", status: 422, body: `{"error":{"param":"input.reasoning.summary"}}`},
-		{name: "malformed response", status: 400, body: unsupported + " trailing data"},
-		{name: "non-validation status", status: 500, body: unsupported},
-		{name: "ordinary error precedence", status: 400, body: `{"error":{"code":"insufficient_quota","param":"reasoning.summary"}}`, wantError: ErrQuota},
-		{name: "SSE content type", status: 400, mime: "text/event-stream", body: unsupported},
-		{name: "SSE after partial output", status: 200, mime: "text/event-stream", body: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"error\",\"code\":\"unsupported_parameter\",\"param\":\"reasoning.summary\"}\n\n", wantError: ErrProtocol},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestReasoningSummaryRejectionDoesNotRetry(t *testing.T) {
+	const unsupported = `{"error":{"code":"unsupported_parameter","param":"reasoning.summary","message":"fixture rejection"}}`
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			var requests atomic.Int32
-			first := make(chan map[string]json.RawMessage, 1)
-			m := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
-				switch requests.Add(1) {
-				case 1:
-					original := summaryTestRequest(t, r, true)
-					delete(original, "reasoning")
-					first <- original
-					mime := tc.mime
-					if mime == "" {
-						mime = "application/json"
-					}
-					w.Header().Set("Content-Type", mime)
-					w.WriteHeader(tc.status)
-					if _, err := fmt.Fprint(w, tc.body); err != nil {
-						t.Errorf("write fixture response: %v", err)
-					}
-				case 2:
-					if second := summaryTestRequest(t, r, false); !reflect.DeepEqual(<-first, second) {
-						t.Error("fallback changed request besides the summary option")
-					}
-					if tc.failRetry {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusBadRequest)
-						if _, err := fmt.Fprint(w, unsupported); err != nil {
-							t.Errorf("write fixture response: %v", err)
-						}
-						return
-					}
-					w.Header().Set("Content-Type", "text/event-stream")
-					summaryTestEvents(w, summaryTestFinal)
-				default:
-					t.Error("unexpected additional request")
-					w.WriteHeader(http.StatusInternalServerError)
+			m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				summaryTestRequest(t, r, true)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if _, err := io.WriteString(w, unsupported); err != nil {
+					t.Errorf("write fixture response: %v", err)
 				}
 			})
-			m.reasoningEffort = ""
-			var parts []string
-			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { parts = append(parts, text) })
+			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { t.Errorf("unexpected summary %q", text) })
 			got, err := summaryTestComplete(ctx, m)
-			wantRequests := int32(1)
-			if tc.retry {
-				wantRequests++
-			}
-			if requests.Load() != wantRequests {
-				t.Errorf("requests = %d, want %d", requests.Load(), wantRequests)
-			}
-			if tc.retry && !tc.failRetry {
-				require.Equal(t, []string{"unsolicited"}, parts)
-				if err != nil || got != "final answer" {
-					t.Fatalf("fallback returned %q, %v", got, err)
-				}
-				return
-			}
-			if err == nil || got != "" {
-				t.Fatalf("failure returned %q, %v", got, err)
-			}
-			if tc.wantError != nil {
-				if !errors.Is(err, tc.wantError) {
-					t.Fatalf("error = %v, want %v", err, tc.wantError)
-				}
-			} else if want := fmt.Sprintf("Codex inference HTTP %d", tc.status); !strings.HasPrefix(err.Error(), want+": ") || !strings.HasSuffix(err.Error(), tc.body) {
-				t.Fatalf("error = %v, want %q", err, want)
-			}
+			require.EqualError(t, err, fmt.Sprintf("Codex inference HTTP %d: %s", status, unsupported))
+			require.Empty(t, got)
+			require.EqualValues(t, 1, requests.Load())
 		})
 	}
 }

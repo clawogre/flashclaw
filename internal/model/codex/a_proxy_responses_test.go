@@ -11,9 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 func TestAProxyPublicReasoningSummary(t *testing.T) {
+	const rejected = `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`
 	for _, tc := range []struct {
 		name       string
 		withSink   bool
@@ -35,15 +37,15 @@ func TestAProxyPublicReasoningSummary(t *testing.T) {
 				var req struct{ Reasoning map[string]string }
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				want := map[string]string{"effort": "max"}
-				if tc.withSink && requests == 1 {
+				if tc.withSink {
 					want["summary"] = "auto"
 				}
 				assert.Equal(t, want, req.Reasoning)
 				w := httptest.NewRecorder()
-				if tc.rejectAuto && requests == 1 {
+				if tc.rejectAuto {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
-					_, err := io.WriteString(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`)
+					_, err := io.WriteString(w, rejected)
 					require.NoError(t, err)
 					return w.Result(), nil
 				}
@@ -64,14 +66,19 @@ func TestAProxyPublicReasoningSummary(t *testing.T) {
 				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { summaries = append(summaries, text) })
 			}
 			got, err := summaryTestComplete(ctx, m)
+			assert.Equal(t, 1, requests)
+			if tc.rejectAuto {
+				require.EqualError(t, err, "a-proxy inference HTTP 400")
+				original, state := model.ProviderOriginal(err)
+				assert.Equal(t, model.ProviderOriginalComplete, state)
+				assert.Equal(t, rejected, original)
+				assert.Empty(t, got)
+				assert.Empty(t, summaries)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "fixture answer", got)
-			if tc.rejectAuto {
-				assert.Equal(t, 2, requests)
-			} else {
-				assert.Equal(t, 1, requests)
-			}
-			if tc.withSink && !tc.rejectAuto {
+			if tc.withSink {
 				assert.Equal(t, []string{"public fixture"}, summaries)
 			} else {
 				assert.Empty(t, summaries)

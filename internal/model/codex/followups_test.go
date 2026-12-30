@@ -175,38 +175,6 @@ func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 	}
 }
 
-func TestCodexFollowUpsAroundSummaryFallback(t *testing.T) {
-	ctx, add := followUpTestSource(t.Context())
-	ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { t.Errorf("unexpected summary %q", text) })
-	add <- "before first request"
-	var requests atomic.Int32
-	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
-		n := requests.Add(1)
-		input := followUpTestRequest(t, r, n == 1)
-		switch n {
-		case 1:
-			checkFollowUpUsers(t, input, "test", "before first request")
-			add <- "before fallback"
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			if _, err := fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`); err != nil {
-				t.Errorf("write fixture response: %v", err)
-			}
-		case 2:
-			checkFollowUpUsers(t, input, "test", "before first request", "before fallback")
-			add <- "during fallback"
-			emitCompletion(w, followUpTestAnswer("fallback answer"))
-		default:
-			t.Error("unexpected additional request")
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	})
-	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "fallback answer" || requests.Load() != 2 {
-		t.Fatalf("completion = %q, %v; requests = %d", got, err, requests.Load())
-	}
-}
-
 type rejectingFollowUpStore struct {
 	conversation.ContextStore
 	reject func() error
