@@ -42,6 +42,9 @@ func TestArkInferenceContentTracing(t *testing.T) {
 					return nil, err
 				}
 				w := httptest.NewRecorder()
+				if tc.status == http.StatusOK {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
 				w.Header().Set("X-Fixture-Header", "synthetic-response-header-value")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.response)

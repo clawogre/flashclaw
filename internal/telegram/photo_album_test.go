@@ -223,6 +223,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			require.Len(t, rows, 1, "stored album turns")
 			require.Equal(t, conversation.Turn{User: wantCaption, Assistant: answer}, rows[0].Turn)
 			require.Equal(t, ids[:5], rows[0].ImageIDs, "stored image order")
+			require.Equal(t, "five-photo-fixture", rows[0].ImageGroupID, "stored album ID")
 			paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
 			require.NoError(t, err)
 			gotTurns, gotDequeues := make(map[int64]int), make(map[int64]int)
@@ -377,7 +378,8 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			require.NoError(t, err)
 			key := tickerTestKey
 			ids := []string{id, id}
-			turn, err := history.BeginImageTurn(ctx, key, "", "", ids)
+			const albumID = "fixture-captionless-album"
+			turn, err := history.BeginGroupImageTurn(ctx, key, "", "", ids, albumID)
 			require.NoError(t, err)
 			calls := []conversation.ToolCall{{ID: "fixture", Name: "read_file", Arguments: "{}"}}
 			round, err := history.SaveToolRound(ctx, key, turn, "", calls)
@@ -392,6 +394,7 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			require.Len(t, rows[0].ToolRounds, 1)
 			require.Zero(t, rows[0].ToolRounds[0].InputBytes, "tool boundary before follow-up text")
 			require.Equal(t, ids, rows[0].ImageIDs, "stored image order")
+			require.Equal(t, albumID, rows[0].ImageGroupID)
 			done := make(chan error, 1)
 			ctx = conversation.WithImageStore(ctx, images)
 			go func() {

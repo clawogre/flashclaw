@@ -49,6 +49,10 @@ func (emptyContextStore) FinishTurn(ctx context.Context, _ conversation.Key, _ i
 	return ctx.Err()
 }
 
+func (emptyContextStore) FinalizeUnfinishedEpochTurn(ctx context.Context, _ conversation.Key, _ int64) error {
+	return ctx.Err()
+}
+
 type sent struct {
 	ChatID int64  `json:"chat_id"`
 	Thread *int   `json:"message_thread_id"`

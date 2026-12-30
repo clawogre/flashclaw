@@ -14,16 +14,6 @@ import (
 	"flashclaw/internal/vision"
 )
 
-type imageTurnHistory struct{ fakeHistory }
-
-func (h *imageTurnHistory) BeginImageTurn(ctx context.Context, key Key, body, _ string, ids []string) (int64, error) {
-	id, err := h.BeginTurn(ctx, key, body)
-	if err == nil {
-		h.turns[len(h.turns)-1].ImageIDs = ids
-	}
-	return id, err
-}
-
 // A single-image catalog lets this in-package session test use the real store
 // without importing the SQLite adapter, which depends on conversation.
 type sessionImageCatalog struct{ record vision.ContentRecord }
@@ -53,7 +43,7 @@ func TestSessionImageReferencesKeepPixelsOutOfText(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct{ name, caption string }{{"photo only", ""}, {"caption", "Caption for the photo"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			history := new(imageTurnHistory)
+			history := new(fakeHistory)
 			past := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "old answer"}
 			history.seed(past)
 			var completions, summaries int
@@ -107,7 +97,7 @@ func TestSessionImageReferencesKeepPixelsOutOfText(t *testing.T) {
 }
 
 func TestSessionRejectsInvalidImageIDBeforeRecordingTurn(t *testing.T) {
-	history := new(imageTurnHistory)
+	history := new(fakeHistory)
 	sess := New(modelFunc(func(context.Context, []Message) (string, error) {
 		t.Fatal("an invalid image ID reached the model")
 		return "", nil
@@ -115,4 +105,13 @@ func TestSessionRejectsInvalidImageIDBeforeRecordingTurn(t *testing.T) {
 	_, err := sess.ReplyWithImageID(t.Context(), "caption", "invalid", nil)
 	require.ErrorIs(t, err, vision.ErrInvalidID)
 	require.Zero(t, history.begins)
+}
+
+func (h *fakeHistory) BeginGroupImageTurn(ctx context.Context, key Key, body, _ string, ids []string, group string) (int64, error) {
+	id, err := h.BeginTurn(ctx, key, body)
+	if err == nil {
+		turn := &h.turns[len(h.turns)-1]
+		turn.ImageIDs, turn.ImageGroupID = ids, group
+	}
+	return id, err
 }
