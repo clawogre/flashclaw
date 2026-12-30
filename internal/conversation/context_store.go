@@ -54,7 +54,7 @@ func (t StoredTurn) Unfinished() bool {
 }
 
 // ContextStore stores active context and turn history. A reply can update
-// its own row until finished. Silent turns end with a terminal tool result.
+// its own row until finished.
 type ContextStore interface {
 	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
 	BeginTurn(ctx context.Context, key Key, input string) (int64, error)
@@ -64,6 +64,8 @@ type ContextStore interface {
 	AddUserInputs(ctx context.Context, key Key, id int64, inputs []UserInput) error
 	// FinishTurn records a nonblank assistant answer on the scoped unfinished turn.
 	FinishTurn(ctx context.Context, key Key, id int64, answer string) error
+	FinishSilentTurn(ctx context.Context, key Key, id int64) error
+	FinalizeUnfinishedEpochTurn(ctx context.Context, key Key, id int64) error
 	// SaveToolRound records the ordered calls and the current input boundary in
 	// the scoped unfinished turn in one transaction.
 	SaveToolRound(ctx context.Context, key Key, turnID int64, text string, calls []ToolCall) (int64, error)
