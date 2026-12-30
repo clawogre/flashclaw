@@ -204,7 +204,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	if (m.endpoint == nil || m.endpoint.backend == arkPlanBackend) && conversation.HasReasoningSummarySink(ctx) {
+	if (m.endpoint == nil || m.endpoint.backend == arkPlanBackend || m.endpoint.backend == aProxyBackend) && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -950,7 +950,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			cause := &model.ImageInputUnsupportedError{Summary: options.compaction}
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 		}
-		if (options.backend == "" || options.backend == arkPlanBackend) && options.requestedSummary && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+		if options.requestedSummary && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
