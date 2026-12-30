@@ -35,11 +35,11 @@ func (s failingToolHistory) SaveToolRound(ctx context.Context, key conversation.
 	return s.ContextStore.SaveToolRound(ctx, key, turnID, text, calls)
 }
 
-func (s failingToolHistory) SaveToolResult(ctx context.Context, key conversation.Key, turnID, roundID int64, position int, output string) error {
+func (s failingToolHistory) SaveToolResultImages(ctx context.Context, key conversation.Key, turnID, roundID int64, position int, output string, ids []string) error {
 	if position == 1 {
 		return s.err
 	}
-	return s.ContextStore.SaveToolResult(ctx, key, turnID, roundID, position, output)
+	return s.ContextStore.SaveToolResultImages(ctx, key, turnID, roundID, position, output, ids)
 }
 
 func TestOpenAIToolHistoryWriteFailure(t *testing.T) {

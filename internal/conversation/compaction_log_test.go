@@ -34,7 +34,7 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 			ctx = servicelog.WithTurn(servicelog.WithLogger(ctx, daily.Logger()), "fixture-turn")
 			history := &fakeHistory{}
 			previous := Turn{User: strings.Repeat("雪", 160_000), Assistant: "historical answer"}
-			history.seed(previous)
+			history.seed(previous, "answered")
 			previousID := history.state.LastID
 			current := strings.Repeat("雨", 4_000)
 			m := summarizingModel{
@@ -110,7 +110,7 @@ func TestManualCompactionFileLogDistinguishesAppliedFromNoRawTurns(t *testing.T)
 	defer func() { assert.NoError(t, daily.Close()) }()
 	ctx := servicelog.WithTurn(servicelog.WithLogger(t.Context(), daily.Logger()), "manual-fixture")
 	history := &fakeHistory{}
-	history.seed(Turn{User: strings.Repeat("雪", 2_000), Assistant: "historical answer"})
+	history.seed(Turn{User: strings.Repeat("雪", 2_000), Assistant: "historical answer"}, "answered")
 	previousID := history.state.LastID
 	s := New(summarizingModel{summarize: func(context.Context, string) (string, error) { return "short summary", nil }}, history, Key{ChatID: 7})
 	_, err = s.Compact(ctx)

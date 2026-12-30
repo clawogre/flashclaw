@@ -78,19 +78,25 @@ func (h *fakeHistory) ResetContext(_ context.Context, _ Key) error {
 	return nil
 }
 
-func (h *fakeHistory) seed(turn Turn) {
+func (h *fakeHistory) seed(turn Turn, state string) {
 	// Use gapped IDs to model rows interleaved with other conversations.
 	h.state.LastID += 2
-	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn})
+	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn, State: state})
 }
 
-func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64, error) {
+func (h *fakeHistory) BeginUserTurn(ctx context.Context, key Key, input UserInput, target string) (int64, error) {
+	return h.BeginGroupImageTurn(ctx, key, input.Text, target, nil, "")
+}
+
+func (h *fakeHistory) BeginGroupImageTurn(_ context.Context, key Key, body, _ string, ids []string, group string) (int64, error) {
 	h.writeKey = key
 	h.begins++
 	if h.beginErr != nil {
 		return 0, h.beginErr
 	}
-	h.seed(Turn{User: input})
+	h.seed(Turn{User: body}, "running")
+	turn := &h.turns[len(h.turns)-1]
+	turn.ImageIDs, turn.ImageGroupID = ids, group
 	return h.state.LastID, nil
 }
 
@@ -124,21 +130,41 @@ func (h *fakeHistory) FinishTurn(_ context.Context, _ Key, id int64, answer stri
 	if err != nil {
 		return err
 	}
-	turn.Assistant = answer
+	turn.Assistant, turn.State = answer, "answered"
 	return nil
+}
+
+func (h *fakeHistory) FinishSilentTurn(_ context.Context, _ Key, id int64) error {
+	h.finishes++
+	if h.finishErr != nil {
+		return h.finishErr
+	}
+	turn, err := h.unfinishedTurn(id)
+	if err == nil {
+		turn.State = "silent"
+	}
+	return err
+}
+
+func (h *fakeHistory) FinalizeUnfinishedEpochTurn(_ context.Context, _ Key, id int64) error {
+	turn, err := h.unfinishedTurn(id)
+	if err == nil {
+		turn.State = "unfinished"
+	}
+	return err
 }
 
 func (h *fakeHistory) SaveToolRound(context.Context, Key, int64, string, []ToolCall) (int64, error) {
 	return 0, errors.New("unexpected tool round")
 }
 
-func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, string) error {
+func (h *fakeHistory) SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error {
 	return errors.New("unexpected tool result")
 }
 
 func (h *fakeHistory) unfinishedTurn(id int64) (*StoredTurn, error) {
 	for i := range h.turns {
-		if h.turns[i].ID == id && h.turns[i].Assistant == "" {
+		if h.turns[i].ID == id && h.turns[i].State == "running" {
 			return &h.turns[i], nil
 		}
 	}
@@ -202,12 +228,14 @@ func TestHistoryFailures(t *testing.T) {
 		name                      string
 		beginErr, readErr         error
 		finishErr                 error
+		silent                    bool
 		wantLoads, wantModel      int
 		wantFinishes, wantHistory int
 	}{
 		{name: "begin", beginErr: diskErr},
 		{name: "read", readErr: diskErr, wantLoads: 1, wantHistory: 1},
 		{name: "finish", finishErr: diskErr, wantLoads: 1, wantModel: 1, wantFinishes: 1, wantHistory: 1},
+		{name: "finish silent", silent: true, finishErr: diskErr, wantLoads: 1, wantModel: 1, wantFinishes: 1, wantHistory: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{beginErr: tc.beginErr, readErr: tc.readErr, finishErr: tc.finishErr}
@@ -216,7 +244,8 @@ func TestHistoryFailures(t *testing.T) {
 				modelCalls++
 				return "answer", nil
 			}), history, Key{ChatID: -1001234567890, ThreadID: 42})
-			got, err := session.Reply(t.Context(), "question")
+			ctx := WithSilentCompletion(t.Context(), func() bool { return tc.silent })
+			got, err := session.Reply(ctx, "question")
 			if got != "" || !errors.Is(err, ErrHistory) || !errors.Is(err, diskErr) {
 				t.Fatalf("reply=%q err=%v, want empty reply and ErrHistory", got, err)
 			}
@@ -225,10 +254,20 @@ func TestHistoryFailures(t *testing.T) {
 				t.Fatalf("begin attempts=%d loads=%d model calls=%d finish attempts=%d turns=%d",
 					history.begins, history.loads, modelCalls, history.finishes, len(history.turns))
 			}
-			if tc.wantHistory != 0 && history.turns[0].Turn != (Turn{User: "question"}) {
-				t.Fatalf("failed turn was changed: %+v", history.turns[0])
+			if tc.wantHistory != 0 {
+				require.Equal(t, Turn{User: "question"}, history.turns[0].Turn)
+				require.Equal(t, "unfinished", history.turns[0].State)
 			}
 		})
+	}
+}
+
+func TestStoredTurnUnfinishedUsesPersistedState(t *testing.T) {
+	for _, state := range []string{"running", "unfinished", "answered", "silent"} {
+		for _, answer := range []string{"", "recorded text"} {
+			turn := StoredTurn{Assistant: answer, State: state}
+			require.Equal(t, state == "running" || state == "unfinished", turn.Unfinished(), state)
+		}
 	}
 }
 

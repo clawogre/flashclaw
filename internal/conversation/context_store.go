@@ -1,9 +1,6 @@
 package conversation
 
-import (
-	"context"
-	"slices"
-)
+import "context"
 
 // ContextState is a snapshot for one conversation. The summary covers turns
 // through ThroughID. Raw turns in the snapshot have IDs in (ThroughID, LastID].
@@ -18,7 +15,7 @@ type ContextState struct {
 type StoredTurn struct {
 	ID int64
 	Turn
-	// State overrides legacy inference from the final answer and tool results.
+	// State is the persisted lifecycle state.
 	State        string
 	ImageIDs     []string
 	ImageGroupID string
@@ -36,37 +33,28 @@ type StoredTurnInput struct {
 	AfterToolRounds int
 }
 
-// Unfinished reports whether the turn ended without a final answer or terminal result.
+// Unfinished reports whether the stored turn is running or ended unfinished.
 func (t StoredTurn) Unfinished() bool {
-	if t.State != "" {
-		return t.State == "running" || t.State == "unfinished"
-	}
-	if t.Assistant != "" {
-		return false
-	}
-	if len(t.ToolRounds) == 0 {
-		return true
-	}
-	// The successful terminal result is the completion record for a silent turn.
-	return !slices.ContainsFunc(t.ToolRounds[len(t.ToolRounds)-1].Calls, func(call RecordedToolCall) bool {
-		return call.Name == "do_nothing" && call.HistoryResult() == `{"status":"handled"}`
-	})
+	return t.State == "running" || t.State == "unfinished"
 }
 
 // ContextStore stores active context and turn history. A reply can update
-// its own row until finished. Silent turns end with a terminal tool result.
+// its own row until finished.
 type ContextStore interface {
-	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
-	BeginTurn(ctx context.Context, key Key, input string) (int64, error)
+	// BeginUserTurn and BeginGroupImageTurn save the initial input and return its turn ID.
+	BeginUserTurn(ctx context.Context, key Key, input UserInput, target string) (int64, error)
+	BeginGroupImageTurn(ctx context.Context, key Key, body, target string, ids []string, group string) (int64, error)
 	// AddUserInputs atomically appends a structured batch to the scoped unfinished turn.
 	AddUserInputs(ctx context.Context, key Key, id int64, inputs []UserInput) error
 	// FinishTurn records a nonblank assistant answer on the scoped unfinished turn.
 	FinishTurn(ctx context.Context, key Key, id int64, answer string) error
+	FinishSilentTurn(ctx context.Context, key Key, id int64) error
+	FinalizeUnfinishedEpochTurn(ctx context.Context, key Key, id int64) error
 	// SaveToolRound records the ordered calls and the current input boundary in
 	// the scoped unfinished turn in one transaction.
 	SaveToolRound(ctx context.Context, key Key, turnID int64, text string, calls []ToolCall) (int64, error)
-	// SaveToolResult records the output once for a call by its position in the round.
-	SaveToolResult(ctx context.Context, key Key, turnID, roundID int64, position int, output string) error
+	// SaveToolResultImages records the output and any image references once by call position.
+	SaveToolResultImages(ctx context.Context, key Key, turnID, roundID int64, position int, output string, ids []string) error
 	LoadContext(ctx context.Context, key Key) (ContextState, error)
 	// OldestTurns and NewestTurns read (afterID, lastID] in ascending and
 	// descending ID order respectively. A positive limit bounds the page.

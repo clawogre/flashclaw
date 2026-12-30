@@ -35,7 +35,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 	var prior []Message
 	for range 100 {
 		turn := Turn{User: strings.Repeat("雪", 971), Assistant: strings.Repeat("雪", 971)}
-		history.seed(turn)
+		history.seed(turn, "answered")
 		prior = append(prior, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 	}
 	prior = append(prior, Message{Role: "user", Content: question})
