@@ -1167,10 +1167,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
-		case "response.completed", "response.done":
-			if options.backend != "" && ev.Type != "response.completed" {
-				continue
-			}
+		case "response.completed":
 			if ev.Response.Status != "completed" && (options.backend != "" || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
 					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
