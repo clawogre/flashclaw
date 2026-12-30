@@ -1111,11 +1111,11 @@ func (s shellLifecycleStore) CreateShellJob(ctx context.Context, scope conversat
 	return created, err
 }
 
-func (s shellLifecycleStore) SaveShellJob(ctx context.Context, scope conversation.ShellJobScope, job conversation.ShellJob) error {
-	if job.State != conversation.ShellRunning && scope == shellTestScope && s.beforeFinish != nil {
+func (s shellLifecycleStore) RecordShellExit(ctx context.Context, scope conversation.ShellJobScope, job conversation.ShellJob) (bool, error) {
+	if scope == shellTestScope && s.beforeFinish != nil {
 		s.beforeFinish(job)
 	}
-	return s.shellJobs.SaveShellJob(ctx, scope, job)
+	return s.shellJobs.RecordShellExit(ctx, scope, job)
 }
 
 func waitShellTest[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
@@ -1487,7 +1487,7 @@ func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
 			name = "exit"
 		}
 		t.Run(name, func(t *testing.T) {
-			shells := newBackgroundShells(t.Context(), nil, "", zap.NewNop(), nil)
+			shells := newBackgroundShells(t.Context(), new(sqlite.ChannelJobs), "", zap.NewNop(), nil)
 			jobDone, observing := make(chan struct{}), make(chan context.Context, 1)
 			releaseObserver := make(chan struct{})
 			defer close(releaseObserver)
@@ -1539,7 +1539,7 @@ func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
 func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		shells := newBackgroundShells(ctx, nil, "", zap.NewNop(), nil)
+		shells := newBackgroundShells(ctx, new(sqlite.ChannelJobs), "", zap.NewNop(), nil)
 		done := make(chan struct{})
 		read := 0
 		start := time.Now()

@@ -75,6 +75,10 @@ func (s *shellCompletionProbe) RecordShellExit(ctx context.Context, scope conver
 	return pending, err
 }
 
+func (s *shellCompletionProbe) PendingShellExits(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
+	return s.jobs.PendingShellExits(ctx, scope, limit)
+}
+
 func (s *shellCompletionProbe) ResetContext(ctx context.Context, key conversation.Key) error {
 	err := s.TextHistory.ResetContext(ctx, key)
 	if err == nil && s.afterReset != nil {
