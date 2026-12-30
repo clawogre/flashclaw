@@ -128,8 +128,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 func TestReasoningSummaryDoesNotOptInWithoutSink(t *testing.T) {
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 		summaryTestRequest(t, r, false)
-		// Old non-SSE fallback remains compatible with interleaved summary events.
-		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Type", "text/event-stream")
 		summaryTestEvents(w, `{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":"unsolicited"}`, summaryTestFinal)
 	})
 	if got, err := summaryTestComplete(t.Context(), m); err != nil || got != "final answer" {

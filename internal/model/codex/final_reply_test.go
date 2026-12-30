@@ -22,7 +22,7 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, phase string
 		refusal           bool
-		deltaOnly         bool
+		emptyOutputEvent  string
 		accepted          bool
 	}{
 		{name: "legacy final", role: "assistant", accepted: true},
@@ -30,7 +30,8 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 		{name: "commentary phase", role: "assistant", phase: "commentary"},
 		{name: "tool output", role: "tool", phase: "final_answer"},
 		{name: "refusal event", role: "assistant", phase: "final_answer", refusal: true},
-		{name: "delta without final item", role: "assistant", deltaOnly: true},
+		{name: "delta without final item", emptyOutputEvent: `{"type":"response.output_text.delta","delta":%q}`},
+		{name: "message item done without final output", emptyOutputEvent: `{"type":"response.output_item.done","item":{"id":"msg","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := finalReplyTestModel(t, summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -40,9 +41,8 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 				if tc.refusal {
 					summaryTestEvents(w, `{"type":"response.refusal.done","refusal":"Refused"}`)
 				}
-				if tc.deltaOnly {
-					summaryTestEvents(w, fmt.Sprintf(`{"type":"response.output_text.delta","delta":%q}`, raw))
-					emitCompletion(w)
+				if tc.emptyOutputEvent != "" {
+					summaryTestEvents(w, fmt.Sprintf(tc.emptyOutputEvent, raw), `{"type":"response.completed","response":{"status":"completed","output":[]}}`)
 				} else {
 					item := followUpTestAnswer(raw)
 					item["role"], item["phase"] = tc.role, tc.phase
@@ -66,6 +66,12 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 				want, wantCalls = filtered, 1
 			}
 			got, err := summaryTestComplete(ctx, m)
+			if tc.emptyOutputEvent != "" {
+				require.ErrorIs(t, err, sseEmptyCompletion)
+				require.Empty(t, got)
+				require.Zero(t, calls)
+				return
+			}
 			if err != nil || got != want || calls != wantCalls {
 				t.Fatalf("completion = %q, %v, filter called %d times, want %q and %d", got, err, calls, want, wantCalls)
 			}

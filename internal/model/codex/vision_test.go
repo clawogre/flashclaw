@@ -701,6 +701,7 @@ func TestVisionChatDoesNotRequireAnImageTokenRule(t *testing.T) {
 				}
 				if backend == "codex" {
 					if calls >= 6 {
+						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = fmt.Fprint(w, reasoningFrames)
 					}
 					emitCompletion(w, followUpTestAnswer("fixture answer"))

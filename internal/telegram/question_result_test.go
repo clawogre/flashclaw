@@ -111,11 +111,10 @@ func TestQuestionResultEditTransport(t *testing.T) {
 		name, response string
 		status         int
 		transportErr   error
-		fallback       bool
 	}{
 		{name: "rich response"},
-		{name: "explicit compatibility rejection", response: `{"ok":false,"error_code":400,"description":"Bad Request: rich_message is not supported"}`, status: http.StatusBadRequest, fallback: true},
-		{name: "old gateway requires text", response: `{"ok":false,"error_code":400,"description":"Bad Request: Message text is empty"}`, status: http.StatusBadRequest, fallback: true},
+		{name: "explicit compatibility rejection", response: `{"ok":false,"error_code":400,"description":"Bad Request: rich_message is not supported"}`, status: http.StatusBadRequest},
+		{name: "old gateway requires text", response: `{"ok":false,"error_code":400,"description":"Bad Request: Message text is empty"}`, status: http.StatusBadRequest},
 		{name: "different empty text error", response: `{"ok":false,"error_code":400,"description":"Bad Request: Message text is empty after parsing"}`, status: http.StatusBadRequest},
 		{name: "unrelated bad request", response: `{"ok":false,"error_code":400,"description":"Bad Request: message can't be edited"}`, status: http.StatusBadRequest},
 		{name: "timeout", transportErr: context.DeadlineExceeded},
@@ -149,25 +148,19 @@ func TestQuestionResultEditTransport(t *testing.T) {
 				assert.Empty(t, r.FormValue("message_thread_id"))
 				assert.Empty(t, r.FormValue("parse_mode"))
 				assert.JSONEq(t, `{"inline_keyboard":[]}`, r.FormValue("reply_markup"))
-				if count == 1 {
-					assert.Empty(t, r.FormValue("text"))
-					assert.Empty(t, r.FormValue("entities"))
-					checkQuestionRichResult(t, r.FormValue("rich_message"), prompt, options...)
-					if tc.transportErr != nil {
-						return nil, tc.transportErr
+				assert.Empty(t, r.FormValue("text"))
+				assert.Empty(t, r.FormValue("entities"))
+				checkQuestionRichResult(t, r.FormValue("rich_message"), prompt, options...)
+				if tc.transportErr != nil {
+					return nil, tc.transportErr
+				}
+				if tc.response != "" {
+					if tc.status != 0 {
+						w.WriteHeader(tc.status)
 					}
-					if tc.response != "" {
-						if tc.status != 0 {
-							w.WriteHeader(tc.status)
-						}
-						_, err := io.WriteString(w, tc.response)
-						assert.NoError(t, err)
-						return w.Result(), nil
-					}
-				} else {
-					assert.True(t, tc.fallback, "unexpected second edit")
-					assert.Empty(t, r.FormValue("rich_message"))
-					checkQuestionResultEntities(t, r, prompt, options)
+					_, err := io.WriteString(w, tc.response)
+					assert.NoError(t, err)
+					return w.Result(), nil
 				}
 				telegramOK(w, models.Message{
 					ID: 42, Chat: models.Chat{ID: questionTestChat},
@@ -176,41 +169,7 @@ func TestQuestionResultEditTransport(t *testing.T) {
 				return w.Result(), nil
 			})
 			q.close(t.Context(), b, selected, zap.NewNop())
-			wantCount := 1
-			if tc.fallback {
-				wantCount = 2
-			}
-			require.Equal(t, wantCount, count)
+			require.Equal(t, 1, count)
 		})
 	}
-}
-
-func checkQuestionResultEntities(t *testing.T, r *http.Request, prompt string, options []closedTestOption) {
-	t.Helper()
-	text := r.FormValue("text")
-	var entities []models.MessageEntity
-	if !assert.NoError(t, json.Unmarshal([]byte(r.FormValue("entities")), &entities)) ||
-		!assert.Len(t, entities, 6) {
-		return
-	}
-	units := utf16.Encode([]rune(text))
-	assert.Len(t, units, conversation.MaxTextUnits-4)
-	want := prompt
-	index := 0
-	for _, option := range options {
-		want += "\n" + option.prefix
-		start := len(utf16.Encode([]rune(want)))
-		want += option.label
-		end := len(utf16.Encode([]rune(want)))
-		assert.Equal(t, models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: start, Length: end - start}, entities[index])
-		index++
-		if !option.selected {
-			assert.Equal(t, models.MessageEntity{Type: models.MessageEntityTypeStrikethrough, Offset: start, Length: end - start}, entities[index])
-			index++
-		}
-		if assert.LessOrEqual(t, end, len(units)) {
-			assert.Equal(t, option.label, string(utf16.Decode(units[start:end])))
-		}
-	}
-	assert.Equal(t, want, text)
 }
