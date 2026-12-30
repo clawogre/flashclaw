@@ -108,13 +108,10 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		assert.Equal(t, callID, input[4]["call_id"])
 		assert.NotContains(t, input[4], "id")
 		assert.Equal(t, map[string]any{"type": "function_call_output", "call_id": callID, "output": "fixture result"}, input[5])
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Final reply\"}\n\n")
-		assert.NoError(t, err)
 		// The proxy may supply a part only in the completed output. Reusing
 		// the same item ID in another request must not suppress that part.
 		emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_1",
-			"summary": []map[string]string{{"type": "summary_text", "text": nextSummary}}})
+			"summary": []map[string]string{{"type": "summary_text", "text": nextSummary}}}, followUpTestAnswer("Final reply"))
 	})
 	m.reasoningEffort = "low"
 	m.tools = followUpTestTool(func(_ context.Context, name, args string) string {
