@@ -38,7 +38,6 @@ func inboundDocumentName(original string) string {
 // If track is set, the caller must finish the staged file with the receipt outcome.
 func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbackStem string, src io.Reader, maxBytes, expectedBytes int64, admit func(string) error, track func(func(bool))) (string, error) {
 	var name string
-	useDocumentName := false
 	switch kind {
 	case "photo":
 		name = "photo.jpg"
@@ -69,7 +68,6 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 			}
 		}
 	default:
-		useDocumentName = true
 		name = inboundDocumentName(fileName)
 	}
 	inbound, err := openMediaDir(workspace, "inbound", true)
@@ -77,7 +75,7 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 		return "", err
 	}
 	defer inbound.Close()
-	return publishInbound(inbound, at, name, src, maxBytes, expectedBytes, useDocumentName, admit, nil, track)
+	return publishInbound(inbound, at, name, src, maxBytes, expectedBytes, admit, nil, track)
 }
 
 var ErrOutboundOriginalTooLarge = errors.New("outbound original exceeds the upload limit")
