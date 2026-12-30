@@ -234,21 +234,8 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, imageI
 			target, _ := ctx.Value(replyTargetKey{}).(string)
 			id, err = initial.begin(ctx, s.key, initial.input, boundReplyMetadata(target))
 		} else if len(imageIDs) != 0 {
-			store, ok := s.store.(interface {
-				BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
-			})
-			if !ok {
-				endBegin()
-				return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
-			}
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			if groupStore, ok := s.store.(interface {
-				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
-			}); groupID != "" && ok {
-				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs, groupID)
-			} else {
-				id, err = store.BeginImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs)
-			}
+			id, err = s.store.BeginGroupImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs, groupID)
 		} else if store, ok := s.store.(interface {
 			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
 		}); ok && hasInitial {
