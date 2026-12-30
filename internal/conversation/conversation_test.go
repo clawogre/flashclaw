@@ -132,7 +132,7 @@ func (h *fakeHistory) SaveToolRound(context.Context, Key, int64, string, []ToolC
 	return 0, errors.New("unexpected tool round")
 }
 
-func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, string) error {
+func (h *fakeHistory) SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error {
 	return errors.New("unexpected tool result")
 }
 
