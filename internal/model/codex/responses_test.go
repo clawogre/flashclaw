@@ -92,13 +92,10 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 				assert.Empty(t, item.Status, "user replay status")
 			}
 		}
-		w.Header().Set("Content-Type", "text/plain")
-		if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"); err != nil {
-			t.Errorf("write fixture response: %v", err)
-		}
-		if _, err := fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"final text\"}]}]}}\n\n"); err != nil {
-			t.Errorf("write fixture response: %v", err)
-		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		summaryTestEvents(w, `{"type":"response.output_text.delta","delta":"partial"}`,
+			strings.Replace(summaryTestFinal, "response.completed", "response.done", 1),
+			`{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"final text"}]}]}}`)
 	}))
 	require.NoError(t, os.MkdirAll(s.state, 0700))
 	require.NoError(t, writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}))
@@ -140,9 +137,12 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 func TestProtocolReasonForStreamFailures(t *testing.T) {
 	const secret = "private response payload"
 	frame := func(data string) string { return "data: " + data + "\n\n" }
+	alias := frame(strings.Replace(summaryTestFinal, "response.completed", "response.done", 1))
 	for _, tc := range []struct {
 		name, typ, body, reason string
 	}{
+		{"alias before EOF", "text/event-stream", alias, "sse_unexpected_eof"},
+		{"alias before failure", "text/event-stream", alias + frame(fmt.Sprintf(`{"type":"response.failed","response":{"error":{"message":%q}}}`, secret)), "sse_response_failed"},
 		{"not SSE", "text/plain", secret, "sse_expected_stream"},
 		{"not JSON", "text/event-stream", frame(secret), "sse_invalid_event"},
 		{"no event type", "text/event-stream", frame("{}"), "sse_invalid_event"},
@@ -164,7 +164,7 @@ func TestProtocolReasonForStreamFailures(t *testing.T) {
 			assert.Empty(t, result.text, "protocol failure returned completion text")
 			require.ErrorIs(t, err, ErrProtocol)
 			assert.Equal(t, tc.reason, ProtocolReason(fmt.Errorf("wrapped: %w", err)), "wrapped protocol reason")
-			if tc.name == "error" {
+			if tc.name == "error" || tc.name == "alias before failure" {
 				assert.Contains(t, err.Error(), secret, "upstream error event code")
 			} else {
 				assert.NotContains(t, err.Error(), secret)

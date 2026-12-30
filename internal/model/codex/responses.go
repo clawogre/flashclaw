@@ -935,16 +935,8 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
-	var stream io.Reader = resp.Body
 	if mt != "text/event-stream" {
-		// Accept a rewritten content type only if the body starts with SSE framing.
-		body := bufio.NewReader(resp.Body)
-		b, err := body.Peek(8)
-		options.generation.Interrupted(err)
-		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
-			return completion{}, sseExpectedStream
-		}
-		stream = body
+		return completion{}, sseExpectedStream
 	}
 	if routing := options.routing; routing != nil && routing.state == "" {
 		for _, value := range resp.Header.Values(turnStateHeader) {
@@ -954,7 +946,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			}
 		}
 	}
-	return readCompletion(stream, options)
+	return readCompletion(resp.Body, options)
 }
 
 const (
@@ -1167,10 +1159,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
-		case "response.completed", "response.done":
-			if options.backend != "" && ev.Type != "response.completed" {
-				continue
-			}
+		case "response.completed":
 			if ev.Response.Status != "completed" && (options.backend != "" || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
 					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)

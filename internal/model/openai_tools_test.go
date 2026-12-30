@@ -157,8 +157,7 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 			}
 		case 1:
 			assert.Nil(t, req.Tools, "text-only request advertised tools")
-			// Text-only mode continues to ignore unknown response fields.
-			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","tool_calls":{"not":"parsed"}}}]}`
+			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","unknown_extension":{"not":"parsed"}}}]}`
 		}
 		return finalOpenAIResponse
 	})
@@ -171,6 +170,19 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 	p.WithTools(nil)
 	if got, err := p.Complete(t.Context(), nil); err != nil || got != "plain answer" || requests.Load() != 2 {
 		t.Fatalf("disabled reply = %q, err = %v, requests = %d", got, err, requests.Load())
+	}
+}
+
+func TestOpenAIRejectsMalformedToolCallsWithoutTools(t *testing.T) {
+	for _, finish := range []string{"", `,"finish_reason":"stop"`} {
+		p, requests := newMockOpenAI(t, func(_ int, req openAIRequest) string {
+			assert.Empty(t, req.Tools)
+			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","tool_calls":{"not":"parsed"}}` + finish + `}]}`
+		})
+		got, err := p.Complete(t.Context(), nil)
+		assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+		assert.Empty(t, got)
+		assert.EqualValues(t, 1, requests.Load())
 	}
 }
 
