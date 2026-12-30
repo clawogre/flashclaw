@@ -33,6 +33,28 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	require.Len(t, entries, 1)
 }
 
+func TestSaveTelegramInboundPreservesPublishError(t *testing.T) {
+	stage := t.TempDir()
+	t.Setenv("TMPDIR", stage)
+	var admitted []string
+	const name = "report.txt"
+	at := time.Date(2026, 12, 7, 15, 4, 5, 0, time.UTC)
+	_, err := SaveTelegramInbound(t.TempDir(), at, "document", name, "", strings.NewReader("data"), 100, 4, func(ref string) error {
+		admitted = append(admitted, ref)
+		dir := filepath.Join(stage, "flashclaw")
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		if len(admitted) == 1 {
+			require.Len(t, files, 1)
+			require.NoError(t, os.Remove(filepath.Join(dir, files[0].Name())))
+		}
+		return nil
+	}, nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "publish inbound file")
+	require.Equal(t, []string{"media/inbound/261207_150405/" + name}, admitted)
+}
+
 func openTestDataRoot(t *testing.T, dir string) *os.Root {
 	t.Helper()
 	root, err := os.OpenRoot(dir)

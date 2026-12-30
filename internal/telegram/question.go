@@ -140,15 +140,6 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 	}
 	operation := "close_rich"
 	m, attempts, err := observeQuestionRequest(ctx, q, operation, outboxEditText, questionEditTimeout, b.EditMessageText, params)
-	if ctx.Err() == nil && richQuestionEditUnsupported(err) {
-		q.logReceipt(ctx, operation, "fallback", m, zap.Int("attempt_count", attempts))
-		operation = "close_plain"
-		params.RichMessage = nil
-		params.Text = q.spec.ClosedText(selected)
-		params.Entities = q.resultEntities(selected)
-		params.LinkPreviewOptions = &models.LinkPreviewOptions{IsDisabled: new(true)}
-		m, attempts, err = observeQuestionRequest(ctx, q, operation, outboxEditText, questionEditTimeout, b.EditMessageText, params)
-	}
 	confirmed := err == nil && m != nil && m.ID == q.messageID && messageKey(m) == q.key
 	q.logRequestResult(ctx, operation, telegramRequestOutcome(err, confirmed, "acknowledged"), m, attempts)
 	if ctx.Err() == nil && !confirmed {
@@ -248,39 +239,6 @@ func closedQuestionRichText(message *models.RichMessage) string {
 
 func isLiteralRichText(text models.RichText) bool {
 	return text.Type == "" && text.Array == nil
-}
-
-func (q *pendingQuestion) resultEntities(selected uint8) []models.MessageEntity {
-	offset := utf16Length(q.spec.Text)
-	entities := make([]models.MessageEntity, 0, 2*len(q.spec.Options))
-	for i, option := range q.spec.Options {
-		offset += 1 + utf16Length(tools.ClosedOptionPrefix(i, selected))
-		length := utf16Length(option.Label())
-		entity := models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: offset, Length: length}
-		entities = append(entities, entity)
-		if selected&(1<<i) == 0 {
-			entity.Type = models.MessageEntityTypeStrikethrough
-			entities = append(entities, entity)
-		}
-		offset += length
-	}
-	return entities
-}
-
-func richQuestionEditUnsupported(err error) bool {
-	// Match only explicit compatibility rejections from the Bot API. The SDK
-	// wraps API 400 responses directly with ErrorBadRequest.
-	if errors.Unwrap(err) != bot.ErrorBadRequest {
-		return false
-	}
-	description := strings.ToLower(strings.TrimPrefix(err.Error(), bot.ErrorBadRequest.Error()+", "))
-	description = strings.TrimSpace(strings.TrimPrefix(description, "bad request:"))
-	switch strings.TrimSuffix(description, ".") {
-	case "message text is empty", "rich_message is not supported", "unknown parameter rich_message",
-		"rich message editing is not supported", "cannot convert a non-rich message to a rich message":
-		return true
-	}
-	return false
 }
 
 func utf16Length(text string) int {
