@@ -78,10 +78,10 @@ func (h *fakeHistory) ResetContext(_ context.Context, _ Key) error {
 	return nil
 }
 
-func (h *fakeHistory) seed(turn Turn) {
+func (h *fakeHistory) seed(turn Turn, state string) {
 	// Use gapped IDs to model rows interleaved with other conversations.
 	h.state.LastID += 2
-	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn})
+	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn, State: state})
 }
 
 func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64, error) {
@@ -90,7 +90,7 @@ func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64
 	if h.beginErr != nil {
 		return 0, h.beginErr
 	}
-	h.seed(Turn{User: input})
+	h.seed(Turn{User: input}, "running")
 	return h.state.LastID, nil
 }
 
@@ -124,7 +124,7 @@ func (h *fakeHistory) FinishTurn(_ context.Context, _ Key, id int64, answer stri
 	if err != nil {
 		return err
 	}
-	turn.Assistant = answer
+	turn.Assistant, turn.State = answer, "answered"
 	return nil
 }
 
@@ -138,7 +138,7 @@ func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, st
 
 func (h *fakeHistory) unfinishedTurn(id int64) (*StoredTurn, error) {
 	for i := range h.turns {
-		if h.turns[i].ID == id && h.turns[i].Assistant == "" {
+		if h.turns[i].ID == id && h.turns[i].State == "running" {
 			return &h.turns[i], nil
 		}
 	}
@@ -229,6 +229,15 @@ func TestHistoryFailures(t *testing.T) {
 				t.Fatalf("failed turn was changed: %+v", history.turns[0])
 			}
 		})
+	}
+}
+
+func TestStoredTurnUnfinishedUsesPersistedState(t *testing.T) {
+	for _, state := range []string{"running", "unfinished", "answered", "silent"} {
+		for _, answer := range []string{"", "recorded text"} {
+			turn := StoredTurn{Assistant: answer, State: state}
+			require.Equal(t, state == "running" || state == "unfinished", turn.Unfinished(), state)
+		}
 	}
 }
 

@@ -52,7 +52,7 @@ func TestReplyCompactionThreshold(t *testing.T) {
 			budget := contextTokenBudget - estimate.message(question) - estimate.message(past.Assistant) - messageFramingTokens
 			past.User = strings.Repeat("雪", int(budget)+tc.extra)
 			require.Equal(t, budget+int64(tc.extra)+messageFramingTokens, estimate.message(past.User))
-			history.seed(past)
+			history.seed(past, "answered")
 			var calls int
 			model := summarizingModel{
 				modelFunc: func(_ context.Context, messages []Message) (string, error) {
@@ -93,7 +93,7 @@ func TestEstimateMessage(t *testing.T) {
 func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 	turn := Turn{User: "\x00雪\n\""}
 	want := (historyEstimator{}).message(unfinishedHistoryHeading, `"\u0000雪\n\""`)
-	if got := (historyEstimator{}).turn(StoredTurn{Turn: turn}); got != want {
+	if got := (historyEstimator{}).turn(StoredTurn{Turn: turn, State: "unfinished"}); got != want {
 		t.Fatalf("unfinished estimate = %d, want %d", got, want)
 	}
 }
@@ -123,21 +123,22 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 	require.EqualValues(t, 32_001, tokens)
 	const initialInput = "initial input"
 	history := &fakeHistory{}
-	history.seed(Turn{User: "archived question", Assistant: "archived reply"})
+	history.seed(Turn{User: "archived question", Assistant: "archived reply"}, "answered")
 	history.state.ThroughID, history.state.Summary = history.state.LastID, priorSummary
 	var prefix []transcriptTurn
 	var pageTokens int64
 	for i := range historyPageSize {
 		turn := Turn{User: fmt.Sprintf("turn %d ", i), Assistant: "historical answer"}
+		state := "answered"
 		if i == 0 {
-			turn.Assistant = ""
+			turn.Assistant, state = "", "unfinished"
 		}
 		size := int64(3_000)
 		if i == historyPageSize-1 {
 			size = firstPageTokens - pageTokens
 		}
-		turn.User += strings.Repeat("雪", int(size-estimate.turn(StoredTurn{Turn: turn})))
-		history.seed(turn)
+		turn.User += strings.Repeat("雪", int(size-estimate.turn(StoredTurn{Turn: turn, State: state})))
+		history.seed(turn, state)
 		pageTokens += estimate.turn(history.turns[len(history.turns)-1])
 		prefix = append(prefix, transcriptTurn{Turn: turn, Unfinished: i == 0})
 	}
@@ -156,7 +157,7 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 		}},
 	}
 	crossing.Assistant += strings.Repeat("答", int(8_000-estimate.turn(StoredTurn{Turn: crossing, ToolRounds: []StoredToolRound{round}})))
-	history.seed(crossing)
+	history.seed(crossing, "answered")
 	crossingRow := &history.turns[len(history.turns)-1]
 	crossingRow.ToolRounds = []StoredToolRound{round}
 	crossingTokens := estimate.turn(*crossingRow)
@@ -166,7 +167,7 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 	var suffix []Turn
 	for i := range 6 {
 		turn := Turn{User: fmt.Sprintf("recent %d ", i) + strings.Repeat("雪", 17_000), Assistant: fmt.Sprintf("verbatim reply %d", i)}
-		history.seed(turn)
+		history.seed(turn, "answered")
 		suffix = append(suffix, turn)
 	}
 	snapshot := history.state
@@ -174,7 +175,7 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 	// Simulate a same-key insert that bypasses the serial session. The new
 	// row is ordered after the current input and belongs to a later snapshot.
 	later := Turn{User: "arrived after the current input", Assistant: "still raw"}
-	history.beforeSave = func() { history.seed(later) }
+	history.beforeSave = func() { history.seed(later, "answered") }
 
 	var events []string
 	var startedBefore int64
@@ -270,13 +271,13 @@ func TestReplyLocalCompactionWithoutCrossingPrefix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			estimate := historyEstimator{count: func(string) (int64, bool) { return 0, false }}
 			history := &fakeHistory{}
-			history.seed(Turn{User: "archived input", Assistant: "archived answer"})
+			history.seed(Turn{User: "archived input", Assistant: "archived answer"}, "answered")
 			history.state.ThroughID = history.state.LastID
 			history.state.Summary = strings.Repeat("旧", contextTokenBudget)
 			if tc.rawTokens != 0 {
 				turn := Turn{Assistant: "old answer"}
 				turn.User = strings.Repeat("雪", int(tc.rawTokens-estimate.message(turn.Assistant)-messageFramingTokens))
-				history.seed(turn)
+				history.seed(turn, "answered")
 				require.Equal(t, tc.rawTokens, estimate.turn(history.turns[len(history.turns)-1]))
 			}
 			original := history.state
@@ -316,19 +317,19 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 		return fmt.Sprintf("summary %d", calls), nil
 	}}
 	session := New(model, history, Key{})
-	compact := func(turns ...Turn) {
+	compact := func(turns ...StoredTurn) {
 		t.Helper()
 		want = compactionTranscript{PreviousSummary: history.state.Summary}
 		for _, turn := range turns {
-			history.seed(turn)
-			want.Turns = append(want.Turns, transcriptTurn{Turn: turn, Unfinished: turn.Assistant == ""})
+			history.seed(turn.Turn, turn.State)
+			want.Turns = append(want.Turns, transcriptTurn{Turn: turn.Turn, Unfinished: turn.State == "unfinished"})
 		}
 		result, err := session.Compact(t.Context())
 		if err != nil || result.Outcome != CompactionApplied || result.AfterTokens >= result.BeforeTokens || history.state.ThroughID != history.state.LastID {
 			t.Fatalf("manual result=%+v state=%+v err=%v", result, history.state, err)
 		}
 	}
-	compact(Turn{User: strings.Repeat("first ", 80), Assistant: "first reply"})
+	compact(StoredTurn{User: strings.Repeat("first ", 80), Assistant: "first reply", State: "answered"})
 	state := history.state
 	ctx := WithCompactionObserver(t.Context(), func(CompactionProgress) { t.Fatal("progress for a summary-only context") })
 	result, err := session.Compact(ctx)
@@ -336,7 +337,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	if err != nil || result != wantEmpty || history.state != state || calls != 1 {
 		t.Fatalf("manual no-op result=%+v state=%+v calls=%d err=%v", result, history.state, calls, err)
 	}
-	compact(Turn{User: strings.Repeat("second ", 60), Assistant: "second reply"}, Turn{User: "unfinished third"})
+	compact(StoredTurn{User: strings.Repeat("second ", 60), Assistant: "second reply", State: "answered"}, StoredTurn{User: "unfinished third", State: "unfinished"})
 	if len(history.turns) != 3 || history.saves != 2 || calls != 2 || history.state.Summary != "summary 2" {
 		t.Fatalf("manual calls=%d saves=%d state=%+v archive size=%d", calls, history.saves, history.state, len(history.turns))
 	}
@@ -344,7 +345,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 
 func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 	history := &fakeHistory{}
-	history.seed(Turn{User: "already archived", Assistant: "old answer"})
+	history.seed(Turn{User: "already archived", Assistant: "old answer"}, "answered")
 	prior := "prior summary " + strings.Repeat("\x00", 16_100)
 	history.state.ThroughID, history.state.Summary = history.state.LastID, prior
 	want := []transcriptTurn{
@@ -353,7 +354,11 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 		{User: "last unfinished question", Unfinished: true},
 	}
 	for _, turn := range want {
-		history.seed(turn.Turn)
+		state := "answered"
+		if turn.Unfinished {
+			state = "unfinished"
+		}
+		history.seed(turn.Turn, state)
 	}
 	snapshot := history.state
 	summary := strings.Repeat("雪", 32_001)
@@ -399,10 +404,10 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 			if tc.largeHandoff {
 				large.User = strings.Repeat("雪", 111_000)
 			}
-			history.seed(large)
+			history.seed(large, "answered")
 			wantThrough := history.state.LastID
 			if tc.largeHandoff {
-				history.seed(Turn{User: strings.Repeat("雪", 95_000), Assistant: "verbatim suffix"})
+				history.seed(Turn{User: strings.Repeat("雪", 95_000), Assistant: "verbatim suffix"}, "answered")
 				suffixTokens := estimate.turn(history.turns[1])
 				summary = strings.Repeat("雪", int(205_000-suffixTokens-estimate.message("input")-estimate.summary("雪")+1))
 				require.EqualValues(t, 205_000, estimate.summary(summary)+suffixTokens+estimate.message("input"))
@@ -462,7 +467,7 @@ func TestCompactCaptionlessImageWithoutTextSavings(t *testing.T) {
 	ref := "image://" + id
 	summary := "The user shared " + ref + ", showing a blue notebook beside a lamp."
 	history := &fakeHistory{}
-	history.seed(Turn{Assistant: "A notebook."})
+	history.seed(Turn{Assistant: "A notebook."}, "answered")
 	history.turns[0].ImageIDs = []string{id}
 	model := compactionImageModel{
 		summarize: func(context.Context, string) (string, error) {
@@ -503,7 +508,7 @@ func TestConfiguredChatBudgetKeepsWholeTurnsPastHalf(t *testing.T) {
 		t.Run(fmt.Sprintf("extra=%d", extra), func(t *testing.T) {
 			history := &fakeHistory{}
 			for _, turn := range turns {
-				history.seed(turn)
+				history.seed(turn, "answered")
 			}
 			calls := 0
 			model := budgetedSummaryFixture{countedSummaryFixture{

@@ -1,9 +1,6 @@
 package conversation
 
-import (
-	"context"
-	"slices"
-)
+import "context"
 
 // ContextState is a snapshot for one conversation. The summary covers turns
 // through ThroughID. Raw turns in the snapshot have IDs in (ThroughID, LastID].
@@ -18,7 +15,7 @@ type ContextState struct {
 type StoredTurn struct {
 	ID int64
 	Turn
-	// State overrides legacy inference from the final answer and tool results.
+	// State is the persisted lifecycle state.
 	State        string
 	ImageIDs     []string
 	ImageGroupID string
@@ -36,21 +33,9 @@ type StoredTurnInput struct {
 	AfterToolRounds int
 }
 
-// Unfinished reports whether the turn ended without a final answer or terminal result.
+// Unfinished reports whether the stored turn is running or ended unfinished.
 func (t StoredTurn) Unfinished() bool {
-	if t.State != "" {
-		return t.State == "running" || t.State == "unfinished"
-	}
-	if t.Assistant != "" {
-		return false
-	}
-	if len(t.ToolRounds) == 0 {
-		return true
-	}
-	// The successful terminal result is the completion record for a silent turn.
-	return !slices.ContainsFunc(t.ToolRounds[len(t.ToolRounds)-1].Calls, func(call RecordedToolCall) bool {
-		return call.Name == "do_nothing" && call.HistoryResult() == `{"status":"handled"}`
-	})
+	return t.State == "running" || t.State == "unfinished"
 }
 
 // ContextStore stores active context and turn history. A reply can update
