@@ -204,7 +204,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	if (m.endpoint == nil || m.endpoint.backend == arkPlanBackend) && conversation.HasReasoningSummarySink(ctx) {
+	if (m.endpoint == nil || m.endpoint.backend == arkPlanBackend || m.endpoint.backend == aProxyBackend) && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -239,7 +239,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		req["input"] = input
 		return m.encodeRequest(req, len(imageParts) != 0)
 	}
-	firstRequest := true
 	requestLogCtx := servicelog.WithRequest(ctx)
 	retryUsed := false
 	for ctx.Err() == nil {
@@ -268,7 +267,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return "", err
 		}
-		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts), requestedSummary: reasoning["summary"] != ""}
+		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
 		if conversation.HasReasoningSummarySink(ctx) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
@@ -291,18 +290,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if model.RetryRejected(ctx, err, &retryUsed) {
 			continue
-		}
-		if firstRequest {
-			firstRequest = false
-			if _, ok := errors.AsType[*summaryParameterError](err); ok && !deferredTicker {
-				// Fall back only on an explicit pre-stream validation error
-				// on the first request. Poll again before the fallback request.
-				delete(reasoning, "summary")
-				if len(reasoning) == 0 {
-					delete(req, "reasoning")
-				}
-				continue
-			}
 		}
 		if err != nil {
 			return "", err
@@ -537,12 +524,9 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 			generation.Interrupted(ctx.Err())
 		}
 		reason := ProtocolReason(err)
-		var summary *summaryParameterError
 		switch {
 		case requestReason != "":
 			reason = requestReason
-		case errors.As(err, &summary):
-			reason = "reasoning_summary_rejected"
 		case errors.Is(err, ErrRateLimited):
 			reason = "rate_limited"
 		case errors.Is(err, ErrQuota):
@@ -828,13 +812,6 @@ func (ev streamEvent) contextOverflow() bool {
 		ev.Response.Error.Code, ev.Response.Error.Type, ev.Response.IncompleteDetails.Reason)
 }
 
-// summaryParameterError is internal retry metadata and retains the normal HTTP error text.
-type summaryParameterError struct{ status int }
-
-func (e *summaryParameterError) Error() string {
-	return fmt.Sprintf("Codex inference HTTP %d", e.status)
-}
-
 const turnStateHeader = "x-codex-turn-state"
 
 // turnRouting belongs to one Complete call and is never used for summaries.
@@ -849,7 +826,6 @@ type responseOptions struct {
 	routing             *turnRouting
 	imageCount          int
 	operation           string
-	requestedSummary    bool
 	reportSummary       func(string)
 	reportPublicSummary func(string, servicelog.PublicSummary)
 	attempt             *servicelog.InferenceAttempt
@@ -949,10 +925,6 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		if options.imageCount != 0 && model.IsImageRefusalStatus(resp.StatusCode) && decodeErr == nil && jsontext.Value(raw).IsValid() && payload.Error.RefusesImageInput() {
 			cause := &model.ImageInputUnsupportedError{Summary: options.compaction}
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
-		}
-		if (options.backend == "" || options.backend == arkPlanBackend) && options.requestedSummary && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
-			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
-			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
 		if options.backend != "" {
 			if options.backend == aProxyBackend && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {

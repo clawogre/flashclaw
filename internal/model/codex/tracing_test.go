@@ -319,8 +319,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 			if reasoning["summary"] != "auto" || reasoning["effort"] != "xhigh" {
 				t.Error("summary request has wrong settings")
 			}
-			w.WriteHeader(http.StatusBadRequest)
-			if _, err := fmt.Fprintf(w, `{"error":{"param":"reasoning.summary","message":%q}}`, access); err != nil {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			if _, err := fmt.Fprintf(w, `{"error":{"code":"rate_limit_exceeded","message":%q}}`, access); err != nil {
 				t.Errorf("write fixture response: %v", err)
 			}
 		case 3:
@@ -329,8 +330,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 			assert.Empty(t, r.Header.Values(turnStateHeader))
 			w.Header().Set(turnStateHeader, turnState)
 			reasoning, _ := request["reasoning"].(map[string]any)
-			if reasoning["summary"] != nil || reasoning["effort"] != "xhigh" {
-				t.Error("fallback request has wrong settings")
+			if reasoning["summary"] != "auto" || reasoning["effort"] != "xhigh" {
+				t.Error("rate-limit retry changed the reasoning settings")
 			}
 			sse(w, map[string]any{"type": "response.reasoning_summary_text.done", "item_id": "r1", "summary_index": 0, "text": "returned summary fixture"})
 			responseEvent(w, map[string]any{"type": "reasoning", "id": "r1", "encrypted_content": "opaque-reasoning-fixture",
@@ -372,7 +373,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	})
 	reply, err := session.Reply(turnCtx, "fixture question "+testBotToken)
 	turn.End(err)
-	assert.Equal(t, []string{"returned summary fixture"}, shown, "a returned summary is shown once even after the request parameter was rejected")
+	assert.Equal(t, []string{"returned summary fixture"}, shown, "a returned summary is shown once after a rate-limit retry")
 	if err != nil || reply != "fixture final answer" || stub.arguments != toolArgs || combinedRequests != 5 {
 		t.Fatalf("unexpected reply or request count (%d), err=%v", combinedRequests, err)
 	}
@@ -417,12 +418,12 @@ func TestTraceCodexAttempts(t *testing.T) {
 		assert.Equal(t, sent[i+1], attr(attempt, traceInput))
 		assertNoRawBodies(t, attempt)
 	}
-	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "400" ||
-		attr(failed, traceMetadata+"failure_reason") != "reasoning_summary_rejected" || !strings.Contains(attr(failed, traceParameters), `"reasoning.summary":"auto"`) ||
+	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "429" ||
+		attr(failed, traceMetadata+"failure_reason") != "rate_limited" || !strings.Contains(attr(failed, traceParameters), `"reasoning.summary":"auto"`) ||
 		!strings.Contains(traceOutputText(t, failed), access) {
-		t.Fatal("fallback's failed generation is missing status, options or original response")
+		t.Fatal("rate-limited generation is missing status, options or original response")
 	}
-	if params := attr(tool, traceParameters); params != `{"reasoning.effort":"xhigh","store":false,"stream":true,"text.verbosity":"low"}` ||
+	if params := attr(tool, traceParameters); params != `{"reasoning.effort":"xhigh","reasoning.summary":"auto","store":false,"stream":true,"text.verbosity":"low"}` ||
 		!strings.Contains(attr(tool, traceOutput), "returned summary fixture") || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
 		t.Fatal("retry settings, summary or tool call are incorrect")
 	}
@@ -461,8 +462,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 		assert.JSONEq(t, sent[i+1], string(event.Input))
 		switch i {
 		case 0:
-			assert.Equal(t, "reasoning_summary_rejected", event.Failure)
-			assert.Equal(t, http.StatusBadRequest, event.HTTPStatus)
+			assert.Equal(t, "rate_limited", event.Failure)
+			assert.Equal(t, http.StatusTooManyRequests, event.HTTPStatus)
 		case 1:
 			assert.Contains(t, string(event.Output), "synthetic.txt")
 		case 2:
@@ -904,9 +905,9 @@ func assertCodexRequestLog(t *testing.T, dir string) {
 			case "model request dispatch":
 				switch len(requests) {
 				case 1:
-					assert.Zero(t, sequence, "parameter rejection must precede a stream")
+					assert.Zero(t, sequence, "rate-limit rejection must precede a stream")
 				case 2:
-					assert.Positive(t, sequence, "fallback returned a tool call")
+					assert.Positive(t, sequence, "rate-limit retry returned a tool call")
 				}
 				requests = append(requests, entry)
 				sequence = 0
