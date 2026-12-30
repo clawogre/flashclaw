@@ -84,6 +84,10 @@ func (h *fakeHistory) seed(turn Turn) {
 	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn})
 }
 
+func (h *fakeHistory) BeginUserTurn(ctx context.Context, key Key, input UserInput, _ string) (int64, error) {
+	return h.BeginTurn(ctx, key, input.Text)
+}
+
 func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64, error) {
 	h.writeKey = key
 	h.begins++

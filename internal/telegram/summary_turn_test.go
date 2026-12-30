@@ -35,7 +35,7 @@ type summaryTurnHistory struct {
 	saved   chan conversation.Turn
 }
 
-func (h *summaryTurnHistory) BeginTurn(ctx context.Context, key conversation.Key, input string) (int64, error) {
+func (h *summaryTurnHistory) BeginUserTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, _ string) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -45,7 +45,7 @@ func (h *summaryTurnHistory) BeginTurn(ctx context.Context, key conversation.Key
 		h.pending = make(map[pendingSummaryTurn]string)
 	}
 	h.lastID++
-	h.pending[pendingSummaryTurn{key, h.lastID}] = input
+	h.pending[pendingSummaryTurn{key, h.lastID}] = input.ModelText()
 	return h.lastID, nil
 }
 
@@ -96,7 +96,7 @@ func TestSummaryTurnHistoryScopesConcurrentTurns(t *testing.T) {
 	for i, key := range keys {
 		workers.Go(func() {
 			ctx := t.Context()
-			id, err := history.BeginTurn(ctx, key, fmt.Sprintf("input %d", i))
+			id, err := history.BeginUserTurn(ctx, key, conversation.UserInput{Text: fmt.Sprintf("input %d", i)}, "")
 			begun <- struct{}{}
 			<-proceed
 			if err != nil {

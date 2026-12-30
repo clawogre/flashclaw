@@ -31,7 +31,7 @@ func Align() { time.Sleep(59 * time.Second) }
 
 func Seed(t *testing.T, store conversation.ContextStore, key conversation.Key) {
 	t.Helper()
-	id, err := store.BeginTurn(t.Context(), key, strings.Repeat("雪", 201_000))
+	id, err := store.BeginUserTurn(t.Context(), key, conversation.UserInput{Text: strings.Repeat("雪", 201_000)}, "")
 	require.NoError(t, err)
 	require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))
 }
