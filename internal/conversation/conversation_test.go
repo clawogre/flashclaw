@@ -116,23 +116,36 @@ func (h *fakeHistory) appendRecordedInput(id int64, batch string) error {
 }
 
 func (h *fakeHistory) FinishTurn(_ context.Context, _ Key, id int64, answer string) error {
-	h.finishes++
-	if h.finishErr != nil {
-		return h.finishErr
+	return h.finish(id, "answered", answer)
+}
+
+func (h *fakeHistory) FinishSilentTurn(_ context.Context, _ Key, id int64) error {
+	return h.finish(id, "silent", "")
+}
+
+func (h *fakeHistory) FinalizeUnfinishedEpochTurn(_ context.Context, _ Key, id int64) error {
+	return h.finish(id, "unfinished", "")
+}
+
+func (h *fakeHistory) finish(id int64, state, answer string) error {
+	if state != "unfinished" {
+		h.finishes++
+		if h.finishErr != nil {
+			return h.finishErr
+		}
 	}
 	turn, err := h.unfinishedTurn(id)
-	if err != nil {
-		return err
+	if err == nil {
+		turn.Assistant, turn.State = answer, state
 	}
-	turn.Assistant = answer
-	return nil
+	return err
 }
 
 func (h *fakeHistory) SaveToolRound(context.Context, Key, int64, string, []ToolCall) (int64, error) {
 	return 0, errors.New("unexpected tool round")
 }
 
-func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, string) error {
+func (h *fakeHistory) SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error {
 	return errors.New("unexpected tool result")
 }
 
@@ -199,15 +212,16 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 func TestHistoryFailures(t *testing.T) {
 	diskErr := errors.New("test storage failure")
 	for _, tc := range []struct {
-		name                      string
-		beginErr, readErr         error
-		finishErr                 error
-		wantLoads, wantModel      int
-		wantFinishes, wantHistory int
+		name                         string
+		beginErr, readErr, finishErr error
+		silent                       bool
+		wantLoads, wantModel         int
+		wantFinishes, wantHistory    int
 	}{
 		{name: "begin", beginErr: diskErr},
 		{name: "read", readErr: diskErr, wantLoads: 1, wantHistory: 1},
 		{name: "finish", finishErr: diskErr, wantLoads: 1, wantModel: 1, wantFinishes: 1, wantHistory: 1},
+		{name: "finish silent", silent: true, finishErr: diskErr, wantLoads: 1, wantModel: 1, wantFinishes: 1, wantHistory: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{beginErr: tc.beginErr, readErr: tc.readErr, finishErr: tc.finishErr}
@@ -216,17 +230,16 @@ func TestHistoryFailures(t *testing.T) {
 				modelCalls++
 				return "answer", nil
 			}), history, Key{ChatID: -1001234567890, ThreadID: 42})
-			got, err := session.Reply(t.Context(), "question")
-			if got != "" || !errors.Is(err, ErrHistory) || !errors.Is(err, diskErr) {
-				t.Fatalf("reply=%q err=%v, want empty reply and ErrHistory", got, err)
-			}
-			if history.begins != 1 || history.loads != tc.wantLoads || modelCalls != tc.wantModel ||
-				history.finishes != tc.wantFinishes || len(history.turns) != tc.wantHistory {
-				t.Fatalf("begin attempts=%d loads=%d model calls=%d finish attempts=%d turns=%d",
-					history.begins, history.loads, modelCalls, history.finishes, len(history.turns))
-			}
-			if tc.wantHistory != 0 && history.turns[0].Turn != (Turn{User: "question"}) {
-				t.Fatalf("failed turn was changed: %+v", history.turns[0])
+			ctx := WithSilentCompletion(t.Context(), func() bool { return tc.silent })
+			got, err := session.Reply(ctx, "question")
+			require.Empty(t, got)
+			require.ErrorIs(t, err, ErrHistory)
+			require.ErrorIs(t, err, diskErr)
+			require.Equal(t, []int{1, tc.wantLoads, tc.wantModel, tc.wantFinishes, tc.wantHistory},
+				[]int{history.begins, history.loads, modelCalls, history.finishes, len(history.turns)})
+			if tc.wantHistory != 0 {
+				require.Equal(t, Turn{User: "question"}, history.turns[0].Turn)
+				require.Equal(t, "unfinished", history.turns[0].State)
 			}
 		})
 	}

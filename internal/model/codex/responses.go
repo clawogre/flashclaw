@@ -738,8 +738,7 @@ func (c completion) finalAssistantText() string {
 	if !c.completed {
 		return ""
 	}
-	// Text assembled from deltas has no final message role. A completed
-	// tool, refusal, or other non-text item cannot supply a trailer.
+	// Only validated final assistant text can supply a trailer.
 	if text, err := completedText(c.output, validatedText); err != nil || text != c.text {
 		return ""
 	}
@@ -935,16 +934,8 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
-	var stream io.Reader = resp.Body
 	if mt != "text/event-stream" {
-		// Accept a rewritten content type only if the body starts with SSE framing.
-		body := bufio.NewReader(resp.Body)
-		b, err := body.Peek(8)
-		options.generation.Interrupted(err)
-		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
-			return completion{}, sseExpectedStream
-		}
-		stream = body
+		return completion{}, sseExpectedStream
 	}
 	if routing := options.routing; routing != nil && routing.state == "" {
 		for _, value := range resp.Header.Values(turnStateHeader) {
@@ -954,7 +945,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			}
 		}
 	}
-	return readCompletion(stream, options)
+	return readCompletion(resp.Body, options)
 }
 
 const (
@@ -1096,7 +1087,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		body = limited
 	}
 	s := model.NewInferenceLines(body, 8192, maxSSEEventBytes, unbounded)
-	var frame, deltas strings.Builder
+	var frame strings.Builder
+	deltaBytes := 0
 	refused := false
 	var items compactionItems
 	for s.Scan() {
@@ -1153,13 +1145,11 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.refusal.delta", "response.refusal.done":
 			refused = true
 		case "response.output_text.delta":
-			// Summaries use only the final output.
-			if options.operation == "model.compaction" || unbounded {
-				continue
-			}
-			deltas.WriteString(ev.Delta)
-			if deltas.Len() > 128<<10 {
-				return completion{}, sseTextSizeLimit
+			if options.operation != "model.compaction" && !unbounded {
+				deltaBytes += len(ev.Delta)
+				if deltaBytes > 128<<10 {
+					return completion{}, sseTextSizeLimit
+				}
 			}
 		case "response.reasoning_text.delta", "response.reasoning_text.done", "response.content_part.done", "response.output_item.done":
 			if summaries.report != nil {
@@ -1196,9 +1186,6 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				return completion{}, err
 			}
 			result.text = text
-			if strings.TrimSpace(result.text) == "" && !options.compaction && deltas.Len() != 0 {
-				result.text = deltas.String()
-			}
 			if strings.TrimSpace(result.text) == "" && len(result.calls()) == 0 {
 				return completion{}, sseEmptyCompletion
 			}

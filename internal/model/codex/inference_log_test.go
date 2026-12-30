@@ -41,7 +41,7 @@ func (r *waitingInferenceFixture) Read(buf []byte) (int, error) {
 func TestInferenceLogSeparatesInterruptedAndCompletedStreams(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"synthetic-marker\"}\n\n"
-		const final = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+		const final = "data: " + summaryTestFinal + "\n\n"
 		dir := filepath.Join(t.TempDir(), "log")
 		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
 		require.NoError(t, err)

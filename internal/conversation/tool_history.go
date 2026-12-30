@@ -165,19 +165,15 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 			writeCtx, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), 5*time.Second)
 			defer cancel()
 			defer observeTurnPersistence(ctx)()
-			var err error
-			if store, ok := h.store.(interface {
-				SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error
-			}); ok && position >= 0 && position < len(calls) {
-				var ids []string
+			var ids []string
+			valid := position >= 0 && position < len(calls)
+			if valid {
 				if id := (RecordedToolCall{ToolCall: calls[position], Result: &output}).legacyRetrievedImageID(); id != "" {
 					ids = []string{id}
 				}
-				err = store.SaveToolResultImages(writeCtx, h.key, *h.turnID, roundID, position, output, ids)
-			} else {
-				err = h.store.SaveToolResult(writeCtx, h.key, *h.turnID, roundID, position, output)
 			}
-			if position >= 0 && position < len(calls) {
+			err := h.store.SaveToolResultImages(writeCtx, h.key, *h.turnID, roundID, position, output, ids)
+			if valid {
 				outcome := "saved"
 				if err != nil {
 					outcome = "failed"

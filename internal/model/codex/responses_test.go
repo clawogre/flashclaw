@@ -92,7 +92,7 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 				assert.Empty(t, item.Status, "user replay status")
 			}
 		}
-		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		summaryTestEvents(w, `{"type":"response.output_text.delta","delta":"partial"}`,
 			strings.Replace(summaryTestFinal, "response.completed", "response.done", 1),
 			`{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"final text"}]}]}}`)
@@ -203,9 +203,7 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			}
 			message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ") + "\r\n第二行  \t\n "
 			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
-				if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n"); err != nil {
-					t.Errorf("write fixture response: %v", err)
-				}
+				sse(w, map[string]any{"type": "response.output_text.delta", "delta": "prior stream text"})
 				sse(w, map[string]any{"type": "response.reasoning_text.done", "text": "prior reasoning fixture"})
 				diagnostic := map[string]any{"code": code, "message": message, "body": rawMarker}
 				switch tc.name {

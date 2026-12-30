@@ -53,14 +53,14 @@ func saveFeishuInbound(root *os.Root, at time.Time, name string, src io.Reader, 
 		return "", fmt.Errorf("open Feishu inbound directory: %w", err)
 	}
 	defer inbound.Close()
-	ref, err := publishInbound(inbound, at, name, src, maxBytes, expectedBytes, false, admit, register, nil)
+	ref, err := publishInbound(inbound, at, name, src, maxBytes, expectedBytes, admit, register, nil)
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(data, filepath.FromSlash(ref)), nil
 }
 
-func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, maxBytes, expectedBytes int64, documentFallback bool, admit, register func(string) error, track func(func(bool))) (string, error) {
+func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, maxBytes, expectedBytes int64, admit, register func(string) error, track func(func(bool))) (string, error) {
 	stamp := at.Format("060102_150405")
 	if err := inbound.Mkdir(stamp, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return "", fmt.Errorf("create inbound timestamp directory: %w", err)
@@ -100,16 +100,6 @@ func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, 
 	}
 	// Never replace a file from another chat or worker.
 	published, err := staging.Publish(f.Name(), dir, name, 0600, false)
-	if err != nil && !errors.Is(err, fs.ErrExist) && documentFallback && name != inboundDocumentFallback {
-		// The filesystem may impose additional filename restrictions.
-		name = inboundDocumentFallback
-		if admit != nil {
-			if err := admit(prefix + name); err != nil {
-				return "", err
-			}
-		}
-		published, err = staging.Publish(f.Name(), dir, name, 0600, false)
-	}
 	if err != nil {
 		return "", fmt.Errorf("publish inbound file: %w", err)
 	}

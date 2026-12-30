@@ -155,22 +155,28 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 			if len(req.Tools) != 4 || req.Tools[2].Function.Name != "exec_command" {
 				t.Error("WithTools did not advertise the four registry tools, including exec_command")
 			}
-		case 1:
+		case 1, 2, 3:
 			assert.Nil(t, req.Tools, "text-only request advertised tools")
-			// Text-only mode continues to ignore unknown response fields.
-			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","tool_calls":{"not":"parsed"}}}]}`
+			if i >= 2 {
+				return `{"choices":[{"message":{"role":"assistant","content":"plain answer","tool_calls":{"not":"parsed"}}` + []string{"", `,"finish_reason":"stop"`}[i-2] + `}]}`
+			}
+			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","unknown_extension":{"not":"parsed"}}}]}`
 		}
 		return finalOpenAIResponse
 	})
-	if p.WithTools(tools.New(t.TempDir())) != p {
-		t.Fatal("WithTools did not return the provider")
-	}
+	require.Same(t, p, p.WithTools(tools.New(t.TempDir())))
 	if got, err := p.Complete(t.Context(), nil); err != nil || got != "plain answer" {
 		t.Fatalf("enabled reply = %q, err = %v", got, err)
 	}
 	p.WithTools(nil)
 	if got, err := p.Complete(t.Context(), nil); err != nil || got != "plain answer" || requests.Load() != 2 {
 		t.Fatalf("disabled reply = %q, err = %v, requests = %d", got, err, requests.Load())
+	}
+	for _, count := range []int32{3, 4} {
+		got, err := p.Complete(t.Context(), nil)
+		assert.ErrorIs(t, err, errInvalidOpenAIToolCall)
+		assert.Empty(t, got)
+		require.Equal(t, count, requests.Load(), "malformed tools must not trigger another request")
 	}
 }
 

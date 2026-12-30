@@ -31,6 +31,18 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(ws, filepath.Dir(first)))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+
+	stage := t.TempDir()
+	t.Setenv("TMPDIR", stage)
+	_, err = SaveTelegramInbound(ws, at, "document", "report.txt", "", strings.NewReader("third"), 100, 5, func(ref string) error {
+		require.Equal(t, filepath.Dir(first)+"/report.txt", ref, "publish failure must not try a different filename")
+		files, err := filepath.Glob(filepath.Join(stage, "flashclaw", "*"))
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		return os.Remove(files[0])
+	}, nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "publish inbound file")
 }
 
 func openTestDataRoot(t *testing.T, dir string) *os.Root {
