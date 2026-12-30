@@ -58,6 +58,8 @@ func (t StoredTurn) Unfinished() bool {
 type ContextStore interface {
 	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
 	BeginTurn(ctx context.Context, key Key, input string) (int64, error)
+	// BeginGroupImageTurn saves ordered images and an optional album ID on the initial input.
+	BeginGroupImageTurn(ctx context.Context, key Key, body, target string, ids []string, group string) (int64, error)
 	// AddUserInputs atomically appends a structured batch to the scoped unfinished turn.
 	AddUserInputs(ctx context.Context, key Key, id int64, inputs []UserInput) error
 	// FinishTurn records a nonblank assistant answer on the scoped unfinished turn.
