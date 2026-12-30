@@ -283,16 +283,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		choice, err := p.chat(conversation.InputTransport(ctx), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
-			calls, err = choice.toolCallsReporting(func(name, args string) {
+			if calls, err = choice.toolCallsReporting(func(name, args string) {
 				tools.ReportInvalidToolCall(ctx, name, args)
-			})
-			if err != nil {
-				// Keep compatibility for text-only replies with a malformed optional
-				// field, but never accept a malformed or incomplete tool batch.
-				finish := string(choice.FinishReason)
-				if enabled || choice.Message.Role != "assistant" || strings.TrimSpace(choice.Message.Content) == "" || (finish != "" && finish != `"stop"`) {
-					return err
-				}
+			}); err != nil {
+				return err
 			}
 			// Validate the entire batch envelope and IDs before any dispatch.
 			for i, call := range calls {
