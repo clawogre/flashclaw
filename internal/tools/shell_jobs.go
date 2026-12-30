@@ -105,6 +105,8 @@ type shellJobs interface {
 	CreateShellJob(context.Context, conversation.ShellJobScope, string, string) (bool, error)
 	ReadShellJob(context.Context, conversation.ShellJobScope, string) (conversation.ShellJob, error)
 	SaveShellJob(context.Context, conversation.ShellJobScope, conversation.ShellJob) error
+	RecordShellExit(context.Context, conversation.ShellJobScope, conversation.ShellJob) (bool, error)
+	PendingShellExits(context.Context, conversation.ShellJobScope, int) ([]conversation.ShellCompletion, error)
 }
 
 // NewScopedBackgroundShells uses recovery already performed by the scoped lane.
@@ -632,31 +634,26 @@ func (m *BackgroundShells) queryWithStatus(ctx context.Context, scope conversati
 	waitCtx, cancel := context.WithTimeout(ctx, delay)
 	defer cancel()
 	observer, _ := ctx.Value(turnInputObserverKey{}).(turnInputObserver)
-	observe := observer.wait
-	if store, ok := m.store.(interface {
-		PendingShellExits(context.Context, conversation.ShellJobScope, int) ([]conversation.ShellCompletion, error)
-	}); ok {
-		observe = func(ctx context.Context) WaitReason {
+	observe := func(ctx context.Context) WaitReason {
+		m.mu.Lock()
+		// A page one larger than the seen set cannot hide an unseen ID.
+		limit := len(seen) + 1
+		m.mu.Unlock()
+		if pending, err := m.store.PendingShellExits(ctx, scope, limit); err == nil && ctx.Err() == nil {
 			m.mu.Lock()
-			// A page one larger than the seen set cannot hide an unseen ID.
-			limit := len(seen) + 1
-			m.mu.Unlock()
-			if pending, err := store.PendingShellExits(ctx, scope, limit); err == nil && ctx.Err() == nil {
-				m.mu.Lock()
-				for _, event := range pending {
-					if m.wakeShellQuery(scope, scopeDone, event.ID) {
-						m.mu.Unlock()
-						return ""
-					}
+			for _, event := range pending {
+				if m.wakeShellQuery(scope, scopeDone, event.ID) {
+					m.mu.Unlock()
+					return ""
 				}
-				m.mu.Unlock()
 			}
-			if observer.wait != nil {
-				return observer.wait(ctx)
-			}
-			<-ctx.Done()
-			return ""
+			m.mu.Unlock()
 		}
+		if observer.wait != nil {
+			return observer.wait(ctx)
+		}
+		<-ctx.Done()
+		return ""
 	}
 	reason := waitForShellQuery(waitCtx, done, scopeDone, observe)
 	if ctx.Err() == nil && (reason == WaitFollowUp || reason == WaitTicker) && observer.resume != nil {
@@ -848,14 +845,9 @@ func (m *BackgroundShells) signalShellExits(scope conversation.ShellJobScope, id
 }
 
 func (m *BackgroundShells) recordExit(scope conversation.ShellJobScope, job conversation.ShellJob) (bool, error) {
-	if store, ok := m.store.(interface {
-		RecordShellExit(context.Context, conversation.ShellJobScope, conversation.ShellJob) (bool, error)
-	}); ok {
-		ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
-		defer cancel()
-		return store.RecordShellExit(servicelog.WithLogger(ctx, m.logger), scope, job)
-	}
-	return false, m.save(scope, job)
+	ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
+	defer cancel()
+	return m.store.RecordShellExit(servicelog.WithLogger(ctx, m.logger), scope, job)
 }
 
 func (m *BackgroundShells) save(scope conversation.ShellJobScope, job conversation.ShellJob) error {
