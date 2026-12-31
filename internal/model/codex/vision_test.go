@@ -529,7 +529,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 			{name: "quota", fields: `"code":"insufficient_quota","type":"insufficient_quota"`, status: 429},
 			{name: "failed stream", fields: accepted, event: "response.failed", trace: true, want: true},
 			{name: "error stream", fields: accepted, event: "error", want: true},
-			{name: "failed terminal response", fields: accepted, event: "response.done", want: true},
+			{name: "failed terminal response", fields: accepted, event: "response.completed", want: true},
 			{name: "quota stream priority", fields: `"code":"usage_limit_reached","type":"image_input_not_supported"`, event: "response.failed"},
 			{name: "summary checkpoint", fields: accepted, status: 400, summary: true, want: true},
 		} {
