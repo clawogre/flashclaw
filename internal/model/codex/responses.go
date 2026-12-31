@@ -934,8 +934,21 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
+	// Codex OAuth streams sometimes arrive without a Content-Type header, so an
+	// undeclared type is accepted only when the body starts with SSE framing.
+	// A response that declares another type is never treated as an event stream.
+	var stream io.Reader = resp.Body
 	if mt != "text/event-stream" {
-		return completion{}, sseExpectedStream
+		if resp.Header.Get("Content-Type") != "" {
+			return completion{}, sseExpectedStream
+		}
+		body := bufio.NewReader(resp.Body)
+		b, err := body.Peek(8)
+		options.generation.Interrupted(err)
+		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
+			return completion{}, sseExpectedStream
+		}
+		stream = body
 	}
 	if routing := options.routing; routing != nil && routing.state == "" {
 		for _, value := range resp.Header.Values(turnStateHeader) {
@@ -945,7 +958,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			}
 		}
 	}
-	return readCompletion(resp.Body, options)
+	return readCompletion(stream, options)
 }
 
 const (

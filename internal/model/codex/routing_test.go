@@ -139,8 +139,13 @@ func TestCodexCapturesTurnStateAtSSEDispatch(t *testing.T) {
 		want                    string
 	}{
 		{"declared SSE", "text/event-stream", "data: invalid JSON\n\n", http.StatusOK, "offered"},
+		{"missing type with data", "", stream, http.StatusOK, "offered"},
+		{"missing type with event", "", "event: message\n" + stream, http.StatusOK, "offered"},
+		{"missing type with comment", "", ": keepalive\n\n" + stream, http.StatusOK, "offered"},
+		{"missing type with JSON", "", `{"error":{"message":"fixture"}}`, http.StatusOK, ""},
+		{"missing type with HTML", "", "<!doctype html><p>fixture</p>", http.StatusOK, ""},
+		{"empty body without type", "", "", http.StatusOK, ""},
 		{"plain SSE data", "text/plain", stream, http.StatusOK, ""},
-		{"missing type with event", "", "event: message\n" + stream, http.StatusOK, ""},
 		{"plain SSE comment", "text/plain", ": keepalive\n\n" + stream, http.StatusOK, ""},
 		{"non-200 response", "text/event-stream", "data: invalid JSON\n\n", http.StatusBadRequest, ""},
 	} {
@@ -152,7 +157,11 @@ func TestCodexCapturesTurnStateAtSSEDispatch(t *testing.T) {
 			}
 			resp := &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(tc.body))}
 			_, err := readResponse(resp, responseOptions{routing: &routing})
-			require.Error(t, err)
+			if tc.contentType == "" && tc.want != "" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
 			assert.Equal(t, tc.want, routing.state)
 			if tc.status == http.StatusOK && tc.want == "" {
 				assert.ErrorIs(t, err, sseExpectedStream)
