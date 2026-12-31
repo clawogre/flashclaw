@@ -45,7 +45,7 @@ func TestSessionImageReferencesKeepPixelsOutOfText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			history := new(fakeHistory)
 			past := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "old answer"}
-			history.seed(past)
+			history.seed(past, "answered")
 			var completions, summaries int
 			provider := compactionImageModel{
 				modelFunc: func(ctx context.Context, messages []Message) (string, error) {

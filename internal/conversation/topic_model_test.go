@@ -52,7 +52,7 @@ func TestTopicModelControlsAutoCompactionEstimate(t *testing.T) {
 	}{{"at budget", 0}, {"one over budget", 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fixedModelHistory{ref: "other/model"}
-			history.seed(Turn{User: previous, Assistant: answer})
+			history.seed(Turn{User: previous, Assistant: answer}, "answered")
 			summaryCalls, chatCalls := 0, 0
 			var progress []CompactionProgress
 			historyTokens := int64(contextTokenBudget) - 3*messageFramingTokens - 2 + tc.extra
