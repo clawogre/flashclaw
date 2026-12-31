@@ -56,8 +56,8 @@ func (t StoredTurn) Unfinished() bool {
 // ContextStore stores active context and turn history. A reply can update
 // its own row until finished.
 type ContextStore interface {
-	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
-	BeginTurn(ctx context.Context, key Key, input string) (int64, error)
+	// BeginUserTurn saves the initial structured input and returns the unfinished turn ID.
+	BeginUserTurn(ctx context.Context, key Key, input UserInput, target string) (int64, error)
 	// BeginGroupImageTurn saves ordered images and an optional album ID on the initial input.
 	BeginGroupImageTurn(ctx context.Context, key Key, body, target string, ids []string, group string) (int64, error)
 	// AddUserInputs atomically appends a structured batch to the scoped unfinished turn.

@@ -331,7 +331,7 @@ type debugBeginStore struct {
 	before, release chan struct{}
 }
 
-func (s debugBeginStore) BeginTurn(ctx context.Context, _ conversation.Key, _ string) (int64, error) {
+func (s debugBeginStore) BeginUserTurn(ctx context.Context, _ conversation.Key, _ conversation.UserInput, _ string) (int64, error) {
 	close(s.before)
 	select {
 	case <-s.release:

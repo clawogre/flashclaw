@@ -41,7 +41,7 @@ func (emptyContextStore) LoadContext(ctx context.Context, _ conversation.Key) (c
 	return conversation.ContextState{}, ctx.Err()
 }
 
-func (emptyContextStore) BeginTurn(ctx context.Context, _ conversation.Key, _ string) (int64, error) {
+func (emptyContextStore) BeginUserTurn(ctx context.Context, _ conversation.Key, _ conversation.UserInput, _ string) (int64, error) {
 	return 1, ctx.Err()
 }
 

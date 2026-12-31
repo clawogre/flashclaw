@@ -230,18 +230,12 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, imageI
 		} else if len(imageIDs) != 0 {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
 			id, err = s.store.BeginGroupImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs, groupID)
-		} else if store, ok := s.store.(interface {
-			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
-		}); ok && hasInitial {
-			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginUserTurn(ctx, s.key, initial.input, boundReplyMetadata(target))
-		} else if store, ok := s.store.(interface {
-			BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
-		}); ok {
-			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, boundReplyMetadata(target))
 		} else {
-			id, err = s.store.BeginTurn(ctx, s.key, storedInput)
+			if !hasInitial {
+				initial.input = UserInput{Text: storedInput}
+			}
+			target, _ := ctx.Value(replyTargetKey{}).(string)
+			id, err = s.store.BeginUserTurn(ctx, s.key, initial.input, boundReplyMetadata(target))
 		}
 		endBegin()
 		logTurnPersistence(ctx, id, "input", err)
