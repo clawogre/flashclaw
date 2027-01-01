@@ -52,7 +52,7 @@ events=$(mktemp)
 trap 'rm -f -- "$events"' EXIT
 status=0
 log_status=0
-go test -race -json "${packages[@]}" > "$events" || status=$?
+go test -race -count=1 -json "${packages[@]}" > "$events" || status=$?
 
 # Keep normal logs at package level. On failure, include every Go output line.
 jq -Rj --argjson status "$status" '

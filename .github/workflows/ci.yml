@@ -79,14 +79,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go-race
+        id: race-go
       - name: Check working tree after setup-go
         shell: bash
         run: bash scripts/check-ci-tree.sh
       - name: Run Go race tests
         run: bash scripts/ci-race.sh "$RACE_SHARD"
+      # Save from only one job. This shard builds the CLI and its shared
+      # race-instrumented dependencies, including all three dedicated packages.
+      - name: Save Go race build cache
+        if: ${{ env.RACE_SHARD == 'remaining' && steps.race-go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.race-go.outputs.cache-paths }}
+          key: ${{ steps.race-go.outputs.cache-key }}
 
   race-telegram:
     name: Race (telegram)

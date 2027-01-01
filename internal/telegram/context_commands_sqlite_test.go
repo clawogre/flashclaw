@@ -393,6 +393,8 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		{name: "rebuild failure with unconfirmed progress", reloadError: true, progressUnavailable: true, reason: "compaction_rebuild_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The topic, storage and mocked requests are local to this case.
+			t.Parallel()
 			key := conversation.Key{ChatID: -1002020, ThreadID: 42}
 			store := openTestTopic(t, key).History
 			large := conversation.Turn{User: strings.Repeat("雪", 200_010), Assistant: "large raw reply"}

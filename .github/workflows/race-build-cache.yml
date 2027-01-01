@@ -1,0 +1,44 @@
+name: Warm Go race build cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - .github/actions/setup-go-race/action.yml
+      - .github/workflows/race-build-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: race-build-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: Prebuild race test binaries
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash scripts/check-ci-tree.sh {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-race
+        id: race-go
+      - name: Compile race tests without executing them
+        if: ${{ steps.race-go.outputs.cache-hit != 'true' }}
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/race-build.XXXXXXXX")
+          go test -race -c -o "$out/" ./...
+      - name: Save Go race build cache
+        if: ${{ steps.race-go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.race-go.outputs.cache-paths }}
+          key: ${{ steps.race-go.outputs.cache-key }}

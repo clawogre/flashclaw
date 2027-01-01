@@ -1,0 +1,34 @@
+name: Set up Go race builds
+description: Restore a separate build cache for race-instrumented builds
+outputs:
+  cache-hit:
+    description: Whether the exact race cache was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: Key used to restore and save this race cache
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-paths:
+    description: The Go build and module caches, not test workspaces or credentials
+    value: |
+      ${{ steps.go.outputs.GOCACHE }}
+      ${{ steps.go.outputs.GOMODCACHE }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: false
+    - name: Identify runner image
+      id: runner-image
+      shell: bash
+      run: printf 'name=%s\n' "${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+    - name: Restore Go race build cache
+      id: restore
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ${{ steps.go.outputs.GOCACHE }}
+          ${{ steps.go.outputs.GOMODCACHE }}
+        key: go-race-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runner-image.outputs.name }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
