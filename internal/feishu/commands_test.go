@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -495,4 +498,62 @@ func TestFeishuCompactUsesSessionAndProgress(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tickers, 1)
 	assert.Equal(t, ticker.Name, tickers[0].Name)
+}
+
+func TestFeishuCompactReportsStreamTimeout(t *testing.T) {
+	ctx := t.Context()
+	_, channels := storetest.Open(t, t.TempDir())
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	bound := bindFeishuFixture(t, channels, scope)
+	const archive = "Fixture history that remains available after a failed compaction."
+	id, err := bound.History.BeginTurn(ctx, bound.Key, archive)
+	require.NoError(t, err)
+	require.NoError(t, bound.History.FinishTurn(ctx, bound.Key, id, "fixture answer"))
+	before, err := bound.History.LoadContext(ctx, bound.Key)
+	require.NoError(t, err)
+
+	const partial = "fixture-uncertain-summary"
+	const private = "fixture-private-transport-credential"
+	var requests int
+	gemini, err := model.NewGemini("fixture-api-key", &http.Client{Transport: traceTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		requests++
+		assert.NoError(t, req.Context().Err())
+		assert.Equal(t, "/v1beta/models/gemini-3-flash:streamGenerateContent", req.URL.Path)
+		frame := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"" + partial + "\"}]}}]}\n\n"
+		body := io.MultiReader(strings.NewReader(frame), iotest.ErrReader(fmt.Errorf("%s: %w", private, context.DeadlineExceeded)))
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, nil
+	})})
+	require.NoError(t, err)
+	provider, err := gemini.NewModel("gemini-3-flash", "Fixture")
+	require.NoError(t, err)
+	var replies []string
+	b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: zap.NewNop(),
+		reply: func(_ context.Context, in incoming, content string) error {
+			assert.Equal(t, scope.ChatID, in.chat)
+			assert.Equal(t, chatcommands.Compact, in.command)
+			replies = append(replies, content)
+			return nil
+		},
+		notice: func(context.Context, incoming, string) error {
+			t.Error("/compact dispatched a separate error notice")
+			return nil
+		},
+	}
+	q, stop := b.startInbox(ctx)
+	defer stop()
+	require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, false, scope.ChatID, "om_compact", "", "/compact")))
+	q.workers.Wait()
+	assert.Equal(t, 1, requests)
+	require.Len(t, replies, 1)
+	text := debugPostText(t, replies[0])
+	assert.Contains(t, text, "上下文压缩失败，原历史已保留。")
+	assert.Contains(t, text, "已收到 HTTP 200")
+	assert.Contains(t, text, "已收到流式数据，但未收到结束标记")
+	assert.Contains(t, text, "读取模型流时超时")
+	assert.NotContains(t, text, private)
+	assert.NotContains(t, text, partial)
+	after, err := bound.History.LoadContext(ctx, bound.Key)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

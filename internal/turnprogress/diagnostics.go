@@ -121,19 +121,27 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
+// ModelFailureExplanation appends only observed inference facts, never wire
+// content or the transport error. Command replies can use it without quoting
+// an original error or changing their delivery path.
+func ModelFailureExplanation(err error, detail string) string {
+	inference, observed := model.InferenceFailureDiagnostic(err)
+	if !observed {
+		return detail
+	}
+	if detail == "" && errors.Is(err, conversation.ErrCompaction) {
+		_, detail = SharedTurnErrorDetails(err)
+	}
+	if detail != "" {
+		detail += "\n"
+	}
+	return detail + describeInferenceFailure(inference)
+}
+
 // PlanModelTurnError adds a safe explanation of observed model failures. An
 // explicitly delivered provider error remains separate from that explanation.
 func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
-	inference, observed := model.InferenceFailureDiagnostic(err)
-	if observed {
-		if detail == "" && errors.Is(err, conversation.ErrCompaction) {
-			_, detail = SharedTurnErrorDetails(err)
-		}
-		if detail != "" {
-			detail += "\n"
-		}
-		detail += describeInferenceFailure(inference)
-	}
+	detail = ModelFailureExplanation(err, detail)
 	text, state := model.ProviderOriginal(err)
 	var unavailable string
 	switch state {
@@ -154,7 +162,7 @@ func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version st
 		}
 		detail += "未能取得完整原始错误（" + unavailable + "），未发送不完整内容。"
 	}
-	if observed && (inference.Stage == model.InferenceRequest || inference.Problem == model.InferenceTimeout || inference.Problem == model.InferenceReadInterrupted) {
+	if inference, observed := model.InferenceFailureDiagnostic(err); observed && (inference.Stage == model.InferenceRequest || inference.Problem == model.InferenceTimeout || inference.Problem == model.InferenceReadInterrupted) {
 		// A transport failure has no trustworthy upstream error to quote.
 		// Do not turn a potentially credential-bearing cause into chat text.
 		return planTurnError(detail, "", timestamp, turnID, reason, version, "本地错误", maxInlineBytes, fits)

@@ -850,7 +850,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
 			report := func() { b.reportTimerFailure(ctx, wake.mapping, id, err, turnID) }
-			if b.timerPost != nil && !errors.Is(err, context.Canceled) && turnprogress.CanDeliverTurn(ctx, err) {
+			if b.timerPost != nil && canDeliverModelFailure(ctx, err) {
 				finish(report)
 			} else {
 				finish(nil)

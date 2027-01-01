@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -216,6 +217,100 @@ func TestFeishuLocalModelErrorThroughOrdinaryAndTimerNotices(t *testing.T) {
 			assert.Contains(t, nodes[0].Text, "本地错误：\n"+source+"\n\n发生时间：")
 			assert.NotContains(t, nodes[0].Text, "原始错误：")
 		})
+	}
+}
+
+func TestFeishuTransportCancellationThroughOrdinaryAndTimerTurns(t *testing.T) {
+	const private = "fixture-private-transport-credential"
+	for _, route := range []string{"ordinary", "timer"} {
+		for _, tc := range []struct {
+			name string
+			stop error
+		}{
+			{name: "live caller"},
+			{name: "canceled caller", stop: context.Canceled},
+			{name: "service shutdown", stop: conversation.ErrShutdown},
+		} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				ctx, stop := context.WithCancelCause(t.Context())
+				defer stop(nil)
+				store, channels := storetest.Open(t, t.TempDir())
+				event := fixtureEvent(t)
+				if route == "timer" {
+					fixtureGroup(event.Event.Message)
+				}
+				in, ok := accept(fixtureConfig, event)
+				require.True(t, ok)
+				scope := scopeFor(fixtureConfig, in)
+				var dispatched int
+				var posts []string
+				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+					model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+						encode := func() ([]byte, error) { return json.Marshal(messages) }
+						_, err := conversation.PrepareModelRequestWithMessages(ctx, func() int { return 1 << 20 }, func(batch []conversation.Message) error {
+							messages = append(messages, batch...)
+							return nil
+						}, encode, encode)
+						if err != nil {
+							return "", err
+						}
+						request, release, err := conversation.DispatchModelRequest(ctx)
+						if err != nil {
+							return "", err
+						}
+						defer release()
+						dispatched++
+						assert.NoError(t, request.Err())
+						diagnostic := model.BeginInferenceDiagnostic()
+						failure := diagnostic.Wrap(ctx, fmt.Errorf("%s: %w", private, context.Canceled))
+						assert.ErrorIs(t, failure, context.Canceled)
+						if tc.stop != nil {
+							// A caller or shutdown cancellation takes precedence even
+							// after a transport interruption has already been observed.
+							stop(tc.stop)
+						}
+						return "", failure
+					}),
+					reply: func(context.Context, incoming, string) error {
+						t.Error("a failed turn delivered an ordinary reply")
+						return nil
+					},
+					notice: func(request context.Context, target incoming, content string) error {
+						assert.Equal(t, "ordinary", route)
+						assert.NoError(t, request.Err())
+						assert.Equal(t, in.chat, target.chat)
+						assert.Equal(t, in.id, target.id)
+						posts = append(posts, content)
+						return nil
+					},
+					timerPost: func(request context.Context, chat, key, content string) error {
+						assert.Equal(t, "timer", route)
+						assert.NoError(t, request.Err())
+						assert.Equal(t, scope.ChatID, chat)
+						assert.True(t, strings.HasSuffix(key, "\x00turn_error"))
+						posts = append(posts, content)
+						return nil
+					},
+				}
+				if route == "timer" {
+					mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
+					fireHandoffFixture(t, store, mapping)
+					b.timerTurn(ctx, tickerWake{mapping: mapping})
+				} else {
+					b.turn(ctx, in)
+				}
+				require.Equal(t, 1, dispatched)
+				if tc.stop != nil {
+					assert.Empty(t, posts)
+					return
+				}
+				require.Len(t, posts, 1)
+				text := debugPostText(t, posts[0])
+				assert.Contains(t, text, "未收到 HTTP 响应：请求阶段中断")
+				assert.NotContains(t, text, private)
+				assert.NotContains(t, text, "原始错误：")
+			})
+		}
 	}
 }
 
