@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
+  quality:
+    name: Quality
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    defaults:
+    defaults: &checked-shell
       run:
         shell: bash scripts/check-ci-tree.sh {0}
     steps:
@@ -67,5 +67,69 @@ jobs:
         run: bash scripts/check-ci-tree.sh
       - name: go build -v ./...
         run: go build -v ./...
-      - name: go test -race ./...
-        run: go test -race ./...
+
+  race-feishu:
+    name: Race (feishu)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    defaults: *checked-shell
+    env:
+      RACE_SHARD: feishu
+    steps: &race-steps
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check working tree after setup-go
+        shell: bash
+        run: bash scripts/check-ci-tree.sh
+      - name: Run Go race tests
+        run: bash scripts/ci-race.sh "$RACE_SHARD"
+
+  race-telegram:
+    name: Race (telegram)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    defaults: *checked-shell
+    env:
+      RACE_SHARD: telegram
+    steps: *race-steps
+
+  race-codex:
+    name: Race (codex)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    defaults: *checked-shell
+    env:
+      RACE_SHARD: codex
+    steps: *race-steps
+
+  race-remaining:
+    name: Race (remaining)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    defaults: *checked-shell
+    env:
+      RACE_SHARD: remaining
+    steps: *race-steps
+
+  checks:
+    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
+    needs: [quality, race-feishu, race-telegram, race-codex, race-remaining]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all five jobs to pass
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -nr --argjson jobs "$JOB_RESULTS" '
+            $jobs
+            | (to_entries[] | "\(.key): \(.value.result)"),
+              (if length == 5 and all(.[]; .result == "success")
+               then "All five jobs passed."
+               else error("All five jobs must pass.")
+               end)
+          '
