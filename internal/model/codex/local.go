@@ -137,7 +137,7 @@ func (p *responsesEndpoint) request(ctx context.Context, method, path, accept st
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("send %s HTTP request", p.backend)
+		return nil, model.RedactedInferenceTransportError("send "+p.backend+" HTTP request", err)
 	}
 	return resp, nil
 }

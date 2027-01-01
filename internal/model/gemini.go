@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	jsonv2 "encoding/json/v2"
 
 	"flashclaw/internal/texttokens"
 )
@@ -80,7 +79,7 @@ func (g *Gemini) request(ctx context.Context, method, path string, body []byte) 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("Gemini request failed")
+		return nil, RedactedInferenceTransportError("Gemini request failed", err)
 	}
 	return resp, nil
 }

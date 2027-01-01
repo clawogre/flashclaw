@@ -176,6 +176,8 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 	generation.OmitRequest("gemini_opaque_state")
 	generation.OmitWireResponse("gemini_opaque_state", nil)
 	phase := "request"
+	var diagnostic *InferenceDiagnostic
+	defer func() { err = diagnostic.Wrap(ctx, err) }()
 	defer func() {
 		if err == nil {
 			phase = ""
@@ -202,11 +204,13 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 	requestCtx, cancel := context.WithTimeout(dispatch, InferenceRequestTimeout)
 	defer cancel()
 	attempt = servicelog.StartInference(dispatch, "google-gemini", operation, name, len(body), imageCount)
+	diagnostic = BeginInferenceDiagnostic()
 	resp, err := g.request(requestCtx, http.MethodPost, "/models/"+name+":streamGenerateContent?alt=sse", body)
 	if err != nil {
 		return choice, err
 	}
 	defer resp.Body.Close()
+	diagnostic.Response(resp, true)
 	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
@@ -223,10 +227,11 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 	phase = "decode_response"
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if media != "text/event-stream" {
+		diagnostic.Mark(InferenceWrongMedia)
 		return choice, errGeminiStream
 	}
 	choice, err = readGeminiStream(resp.Body, name, generation,
-		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt, func(name, args string) {
+		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt, diagnostic, func(name, args string) {
 			if operation == "model.complete" {
 				tools.ReportInvalidToolCall(ctx, name, args)
 			}
@@ -241,6 +246,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 		return choice, err
 	}
 	phase = "validate_response"
+	diagnostic.Stage = InferenceValidate
 	if err := validate(choice); err != nil {
 		return openAIChoice{}, err
 	}
@@ -284,7 +290,8 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func readGeminiStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt, rejectCall func(string, string)) (openAIChoice, error) {
+func readGeminiStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt, diagnostic *InferenceDiagnostic, rejectCall func(string, string)) (openAIChoice, error) {
+	body = diagnostic.TrackBody(body)
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
 	if !unbounded {
@@ -308,6 +315,7 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 		value = bytes.TrimPrefix(value, []byte(" "))
 		if string(field) == "event" && string(value) == "error" {
 			attempt.StreamFrame(time.Now(), "error", 0)
+			diagnostic.Mark(InferenceExplicitFailure)
 			return openAIChoice{}, errGeminiProviderFrame
 		}
 		if string(field) == "data" {
@@ -317,6 +325,7 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 			hasData = true
 			data.Write(value)
 			if !unbounded && data.Len() > maxResponseBytes {
+				diagnostic.Mark(InferenceReadLimit)
 				return openAIChoice{}, errGeminiStream
 			}
 			continue
@@ -330,10 +339,12 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 		var event geminiEvent
 		if !jsontext.Value(raw).IsValid() || jsonv2.Unmarshal(raw, &event) != nil {
 			attempt.StreamFrame(arrived, "malformed", len(raw))
+			diagnostic.Mark(InferenceMalformed)
 			return openAIChoice{}, errGeminiMalformedFrame
 		}
 		if len(event.Error) != 0 {
 			attempt.StreamFrame(arrived, "error", len(raw))
+			diagnostic.Mark(InferenceExplicitFailure)
 			return openAIChoice{}, errGeminiProviderFrame
 		}
 		requiresSignature = requiresSignature || strings.HasPrefix(event.ModelVersion, "gemini-3")
@@ -404,6 +415,7 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 					}
 				} else {
 					if !unbounded && text.Len()+len(*part.Text) > maxResponseBytes {
+						diagnostic.Mark(InferenceReadLimit)
 						return openAIChoice{}, errGeminiStream
 					}
 					generation.CompletionStarted()
@@ -414,17 +426,29 @@ func readGeminiStream(body io.Reader, name string, generation *tracing.Generatio
 			}
 		}
 		if candidate.Finish != "" {
+			diagnostic.ObserveTerminal("finishReason")
 			if candidate.Finish != "STOP" {
+				diagnostic.Mark(InferenceExplicitFailure)
 				return openAIChoice{}, errGeminiStream
 			}
 			finished = true
 		}
 	}
-	if scanner.Err() != nil {
-		generation.Interrupted(scanner.Err())
+	if err := scanner.Err(); err != nil {
+		diagnostic.ReadError(err)
+		generation.Interrupted(err)
 		return openAIChoice{}, errGeminiStream
 	}
-	if (!unbounded && limited.N <= 0) || hasData || !finished {
+	switch {
+	case !unbounded && limited.N <= 0:
+		diagnostic.Mark(InferenceReadLimit)
+		return openAIChoice{}, errGeminiStream
+	case hasData || !finished:
+		if finished {
+			diagnostic.Mark(InferenceReadInterrupted)
+		} else {
+			diagnostic.EndStream()
+		}
 		return openAIChoice{}, errGeminiStream
 	}
 	if requiresSignature && len(calls) > 0 && !firstSigned {

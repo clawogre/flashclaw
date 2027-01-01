@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 func TestInferenceRequestFailureReason(t *testing.T) {
@@ -53,7 +54,17 @@ func TestInferenceRequestFailureReason(t *testing.T) {
 			_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
 			require.EqualError(t, err, "send Codex inference request: Codex HTTP request failed")
 			require.Equal(t, tc.reason, RequestFailureReason(fmt.Errorf("turn: %w", err)))
-			require.IsType(t, &transportError{}, errors.Unwrap(err))
+			var requestErr *inferenceRequestError
+			require.ErrorAs(t, err, &requestErr)
+			require.IsType(t, &transportError{}, errors.Unwrap(requestErr))
+			diagnostic, ok := model.InferenceFailureDiagnostic(err)
+			require.True(t, ok)
+			assert.Equal(t, model.InferenceRequest, diagnostic.Stage)
+			assert.Zero(t, diagnostic.Status)
+			if tc.cause == context.Canceled {
+				assert.NoError(t, ctx.Err())
+				assert.Equal(t, model.InferenceReadInterrupted, diagnostic.Problem)
+			}
 			var urlErr *url.Error
 			require.ErrorAs(t, err, &urlErr)
 			if tc.cause != nil {
@@ -171,10 +182,89 @@ func TestInferenceRequestReasonScope(t *testing.T) {
 		})
 		_, err := p.Complete(ctx, messages)
 		require.Equal(t, context.Canceled, err)
+		_, observed := model.InferenceFailureDiagnostic(err)
+		assert.False(t, observed)
 		assert.Empty(t, RequestFailureReason(err))
 		recorder.Close()
 		_, attempts := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
 		assert.Equal(t, "request", attr(attempts[0], traceMetadata+"failure_phase"))
 		assert.Equal(t, "canceled", attr(attempts[0], traceMetadata+"failure_reason"))
 	})
+}
+
+func TestResponsesInferenceFailureDiagnostic(t *testing.T) {
+	const (
+		frame = "data: {\"type\":\"response.created\"}\n\n"
+		done  = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+	)
+	for _, backend := range []string{"oauth", xProxyBackend, aProxyBackend, arkPlanBackend} {
+		t.Run(backend, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, body, terminal string
+				readErr              error
+				kind                 model.InferenceProblem
+				status               int
+			}{
+				{name: "deadline after data", body: frame, readErr: context.DeadlineExceeded, kind: model.InferenceTimeout},
+				{name: "deadline before data", readErr: context.DeadlineExceeded, kind: model.InferenceTimeout},
+				{name: "connection reset", body: frame, readErr: syscall.ECONNRESET, kind: model.InferenceReadInterrupted},
+				{name: "clean EOF before terminal", body: frame, kind: model.InferenceNoTerminal},
+				{name: "empty stream", kind: model.InferenceEmpty},
+				{name: "malformed event", body: "data: invalid\n\n", kind: model.InferenceMalformed},
+				{name: "explicit failure", body: "data: {\"type\":\"response.failed\"}\n\n", kind: model.InferenceExplicitFailure, terminal: "response.failed"},
+				{name: "incomplete", body: "data: {\"type\":\"response.incomplete\"}\n\n", kind: model.InferenceExplicitFailure, terminal: "response.incomplete"},
+				{name: "completed with empty output", body: done, kind: model.InferenceEmpty, terminal: "response.completed"},
+				{name: "HTTP rejection", status: http.StatusBadGateway},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					status, stage := tc.status, model.InferenceHTTP
+					if status == 0 {
+						status, stage = http.StatusOK, model.InferenceStream
+					}
+					requests := 0
+					transport := summaryTransport(func(r *http.Request) (*http.Response, error) {
+						defer r.Body.Close()
+						requests++
+						var body io.Reader = strings.NewReader(tc.body)
+						if tc.readErr != nil {
+							body = io.MultiReader(body, iotest.ErrReader(fmt.Errorf("private transport fixture: %w", tc.readErr)))
+						}
+						resp := &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(body)}
+						if backend != "oauth" || tc.name != "deadline after data" && tc.name != "deadline before data" {
+							resp.Header.Set("Content-Type", "text/event-stream")
+						}
+						return resp, nil
+					})
+					var p *Model
+					if backend == "oauth" {
+						p = syntheticCodex(t, false, nil)
+						p.inference.http.Transport = transport
+					} else {
+						endpoint := responsesEndpoint{backend: backend, baseURL: "https://fixture.invalid", http: &http.Client{Transport: transport}}
+						var err error
+						p, err = endpoint.NewModel("fixture", "", "")
+						require.NoError(t, err)
+					}
+					// The OAuth regression ran through compaction. Proxies also
+					// share this diagnostic with the ordinary turn path.
+					var err error
+					if backend == "oauth" {
+						_, err = p.Summarize(t.Context(), "fixture")
+					} else {
+						_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+					}
+					require.Error(t, err)
+					assert.Equal(t, 1, requests)
+					assert.NotContains(t, err.Error(), "private transport fixture")
+					d, ok := model.InferenceFailureDiagnostic(err)
+					require.True(t, ok)
+					assert.Equal(t, status, d.Status)
+					assert.Equal(t, stage, d.Stage)
+					assert.Equal(t, tc.kind, d.Problem)
+					assert.Equal(t, tc.body != "", d.ReceivedBody)
+					assert.Equal(t, tc.terminal, d.Terminal())
+				})
+			}
+		})
+	}
 }

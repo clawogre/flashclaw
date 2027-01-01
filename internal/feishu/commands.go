@@ -92,6 +92,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	}
 	if err != nil {
 		_, notice = turnprogress.ModelTurnErrorDetails(err)
+		notice = turnprogress.ModelFailureExplanation(err, notice)
 		if notice == "" {
 			notice = "命令执行失败，请稍后重试。"
 		}

@@ -15,6 +15,7 @@ import (
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
@@ -33,6 +34,23 @@ var (
 	errPostUnconfirmed = errors.New("feishu post delivery unconfirmed")
 )
 
+func modelFailureCanceled(ctx context.Context, err error) bool {
+	if ctx.Err() == context.Canceled || errors.Is(err, conversation.ErrShutdown) {
+		return true
+	}
+	if !errors.Is(err, context.Canceled) {
+		return false
+	}
+	// The error chain can retain Canceled even when inference observed the
+	// transport, rather than the caller, interrupting a live request.
+	diagnostic, observed := model.InferenceFailureDiagnostic(err)
+	return !observed || diagnostic.Problem != model.InferenceReadInterrupted
+}
+
+func canDeliverModelFailure(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !modelFailureCanceled(ctx, err)
+}
+
 func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, err error, turnID string) {
 	reason, detail := turnprogress.ModelTurnErrorDetails(err)
 	if errors.Is(err, vision.ErrImageStoreUnavailable) {
@@ -40,7 +58,7 @@ func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversati
 	} else if reason == "" {
 		reason = "model_error"
 	}
-	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown)
+	canceled := modelFailureCanceled(ctx, err)
 	switch {
 	case canceled:
 		reason = "canceled"
@@ -257,10 +275,7 @@ func (b bot) reportTimerFailure(ctx context.Context, mapping feishuMapping, id i
 		reason = "model_error"
 	}
 	timestamp := turnprogress.LogTurnError(b.logger, "timer turn failed", err, modelFailureDiagnostic, reason, time.Now())
-	if errors.Is(err, context.Canceled) {
-		return
-	}
-	if b.timerPost == nil || !turnprogress.CanDeliverTurn(ctx, err) {
+	if b.timerPost == nil || !canDeliverModelFailure(ctx, err) {
 		return
 	}
 	// Recheck the durable claim's original scope before both the upload and
