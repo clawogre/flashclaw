@@ -31,6 +31,7 @@ const (
 
 // OpenAI runs the shared completion and tool loop for Chat Completions and its provider adapters.
 type OpenAI struct {
+	circuit          *InferenceCircuit
 	reasoningEffort  string
 	gemini           *Gemini
 	copilot          *CopilotSession
@@ -175,8 +176,19 @@ type openAIChoice struct {
 	FinishReason json.RawMessage `json:"finish_reason"`
 }
 
+// WithInferenceCircuit binds the service-wide gate before the model is shared.
+func (p *OpenAI) WithInferenceCircuit(circuit *InferenceCircuit) *OpenAI {
+	p.circuit = circuit
+	return p
+}
+
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	defer func() { err = conversation.WorkInterruption(ctx, err) }()
+	inference := p.circuit.Sequence()
+	defer func() { err = inference.Finish(ctx, err) }()
+	if err := inference.Begin(ctx); err != nil {
+		return "", err
+	}
 	p, err = p.resolveCopilot(ctx)
 	if err != nil {
 		return "", err
@@ -255,8 +267,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return nil
 	}
 
-	retryUsed := false
 	for ctx.Err() == nil {
+		if err := inference.Begin(ctx); err != nil {
+			return "", err
+		}
 		prompt, err := turnTools.WithSkillCatalog(conversation.SystemPrompt(ctx, p.prompt))
 		if err != nil {
 			return "", err
@@ -280,7 +294,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", err
 		}
 		var calls []openAIToolCall
-		choice, err := p.chat(conversation.InputTransport(ctx), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
+		choice, err := p.chat(inference.Transport(conversation.InputTransport(ctx)), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
 			if calls, err = choice.toolCallsReporting(func(name, args string) {
@@ -306,14 +320,15 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			}
 			return nil
 		})
-		if RetryRejected(ctx, err, &retryUsed) {
+		if err == nil && ctx.Err() != nil && (!conversation.IsShutdown(ctx) || !choice.isFinalAssistant()) {
+			return "", ctx.Err()
+		}
+		err = inference.Finish(ctx, err)
+		if inference.Retry(ctx, err) {
 			continue
 		}
 		if err != nil {
 			return "", err
-		}
-		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || !choice.isFinalAssistant()) {
-			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
 			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, allowed, choice, &ids, &imageParts, encode)
@@ -360,6 +375,11 @@ func (p *OpenAI) SummarizeDailyMemory(ctx context.Context, input string, imageID
 }
 
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
+	inference := p.circuit.Sequence()
+	defer func() { err = inference.Finish(ctx, err) }()
+	if err := inference.Begin(ctx); err != nil {
+		return "", err
+	}
 	p, err = p.resolveCopilot(ctx)
 	if err != nil {
 		return "", err
@@ -398,7 +418,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), false, func(choice openAIChoice) error {
+	_, err = p.chat(inference.Transport(ctx), body, true, operation, ImagePartCount(imageParts), false, func(choice openAIChoice) error {
 		var finish, refusal string
 		refusalField := choice.Message.Refusal
 		if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
@@ -833,7 +853,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		generation.End(phase, "")
 	}()
 	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	dispatch, release, err := DispatchInference(ctx)
 	if err != nil {
 		generation.NotDispatched()
 		return choice, err
@@ -845,7 +865,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req = req.WithContext(requestCtx)
 	logOpenAIJSONBody(attempt, "request", req.Header.Get("Content-Type"), body, nil, false)
 	diagnostic = BeginInferenceDiagnostic()
-	resp, err := p.http.Do(req)
+	resp, err := DoInferenceHTTP(p.http, req)
 	if err != nil {
 		outcome := "no_response"
 		if resp != nil {

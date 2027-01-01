@@ -36,6 +36,7 @@ var (
 
 // Model implements Responses inference with explicit conversation input.
 type Model struct {
+	circuit         *model.InferenceCircuit
 	session         *Session
 	endpoint        *responsesEndpoint
 	inference       client
@@ -113,8 +114,19 @@ func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 	return m
 }
 
+// WithInferenceCircuit binds the service-wide gate before the model is shared.
+func (m *Model) WithInferenceCircuit(circuit *model.InferenceCircuit) *Model {
+	m.circuit = circuit
+	return m
+}
+
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	defer func() { err = conversation.WorkInterruption(ctx, err) }()
+	inference := m.circuit.Sequence()
+	defer func() { err = inference.Finish(ctx, err) }()
+	if err := inference.Begin(ctx); err != nil {
+		return "", err
+	}
 	ctx, turn := tracing.StartTurn(ctx, m.traceTurn("complete"), "")
 	defer func() { turn.End(err) }()
 	messageImages, err := conversation.TakeModelImages(ctx, messages)
@@ -240,8 +252,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return m.encodeRequest(req, len(imageParts) != 0)
 	}
 	requestLogCtx := servicelog.WithRequest(ctx)
-	retryUsed := false
 	for ctx.Err() == nil {
+		if err := inference.Begin(ctx); err != nil {
+			return "", err
+		}
 		prompt, err := turnTools.WithSkillCatalog(conversation.SystemPrompt(ctx, m.prompt))
 		if err != nil {
 			return "", err
@@ -273,7 +287,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
 		}
 		var calls []responseItem
-		completed, err := m.completeRound(conversation.InputTransport(requestLogCtx), body, options, func(completed completion) error {
+		completed, err := m.completeRound(inference.Transport(conversation.InputTransport(requestLogCtx)), body, options, func(completed completion) error {
 			calls = completed.calls()
 			if len(calls) != 0 {
 				for _, item := range completed.output {
@@ -288,7 +302,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			len(calls) != 0 || completed.finalAssistantText() == "") {
 			return "", ctx.Err()
 		}
-		if model.RetryRejected(ctx, err, &retryUsed) {
+		err = inference.Finish(ctx, err)
+		if inference.Retry(ctx, err) {
 			continue
 		}
 		if err != nil {
@@ -546,7 +561,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
-	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	dispatch, release, err := model.DispatchInference(ctx)
 	if err != nil {
 		generation.NotDispatched()
 		return completion{}, err

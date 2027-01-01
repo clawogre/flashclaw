@@ -346,3 +346,17 @@ func TestInferenceFailureDescriptionUsesOnlyObservedFacts(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalInferenceExplanationKeepsCompactionContext(t *testing.T) {
+	paused := &model.InferencePausedError{Failures: 11, ResumeAt: time.Date(2027, 1, 1, 16, 30, 0, 0, time.UTC)}
+	err := fmt.Errorf("fixture private wrapper: %w: %w", conversation.ErrCompaction, paused)
+	_, detail := ModelTurnErrorDetails(err)
+	const message = "模型调用已暂停：5 分钟内累计失败 11 次，预计北京时间 01-02 00:30:00 恢复。"
+	require.Equal(t, "上下文压缩失败，原历史已保留。\n"+message, ModelFailureExplanation(err, detail))
+	notice := PlanModelTurnError(err, "", "time", "turn", "compaction_failed", "version", 2048, func(string) bool { return true })
+	assert.Contains(t, notice.Text, "原历史已保留")
+	assert.Equal(t, 1, strings.Count(notice.Text, message))
+	assert.NotContains(t, notice.Text, "fixture private wrapper")
+	assert.NotContains(t, notice.Text, "HTTP")
+	assert.Empty(t, notice.Attachment)
+}

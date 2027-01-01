@@ -112,7 +112,7 @@ func (s *CopilotSession) doRequest(ctx context.Context, method, endpoint, auth, 
 	if req.URL.Path == copilotMessagesPath {
 		req.Header.Set("Anthropic-Version", "2023-06-01")
 	}
-	resp, err := s.client.Do(req)
+	resp, err := DoInferenceHTTP(&s.client, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

@@ -132,7 +132,7 @@ func (p *responsesEndpoint) request(ctx context.Context, method, path, accept st
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := p.http.Do(req)
+	resp, err := model.DoInferenceHTTP(p.http, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

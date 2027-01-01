@@ -195,7 +195,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 		attempt.Finish(phase, reason, err)
 		generation.End(phase, "")
 	}()
-	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	dispatch, release, err := DispatchInference(ctx)
 	if err != nil {
 		generation.NotDispatched()
 		return choice, err

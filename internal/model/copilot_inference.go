@@ -250,7 +250,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 		attempt.Finish(phase, "", err)
 		generation.End(phase, "")
 	}()
-	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	dispatch, release, err := DispatchInference(ctx)
 	if err != nil {
 		generation.NotDispatched()
 		return openAIChoice{}, err
