@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -205,7 +206,7 @@ func TestInferenceCircuitSharesProvidersAndOperations(t *testing.T) {
 	stream, err := g.NewModel("gemini-3-flash", testPrompt)
 	require.NoError(t, err)
 	stream.WithInferenceCircuit(circuit)
-	session := NewCopilotSession(t.TempDir())
+	session := NewCopilotSession(filepath.Join(t.TempDir(), "copilot"))
 	require.NoError(t, session.saveToken(ctx, fixtureCopilotToken))
 	session.client.Transport = copilotTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.String() {

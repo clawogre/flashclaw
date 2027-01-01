@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -20,7 +21,7 @@ func TestInferenceCircuitAcrossCodexEndpoints(t *testing.T) {
 	ctx := t.Context()
 	circuit := model.NewInferenceCircuit(nil)
 	input := []conversation.Message{{Role: "user", Content: "fixture"}}
-	session, err := NewSession(t.TempDir())
+	session, err := NewSession(filepath.Join(t.TempDir(), "codex"))
 	require.NoError(t, err)
 	missing, err := NewModel(session, "fixture", "", "")
 	require.NoError(t, err)

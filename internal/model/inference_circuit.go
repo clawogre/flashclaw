@@ -189,8 +189,11 @@ func isModelPreparationFailure(ctx context.Context, err error) bool {
 	// A nested summary already owns its failure (or did not need a model).
 	// There is no inference to settle for an empty/ineligible timer batch.
 	return !errors.Is(err, conversation.ErrCompaction) && !errors.Is(err, conversation.ErrTickerNoEvents) &&
-		!errors.Is(err, conversation.ErrTickerRequestRoom) && !errors.Is(err, conversation.ErrShutdown) &&
-		!(ctx.Err() == context.Canceled && errors.Is(err, context.Canceled))
+		!errors.Is(err, conversation.ErrTickerRequestRoom) && !inferenceCallerCanceled(ctx, err)
+}
+
+func inferenceCallerCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, conversation.ErrShutdown) || ctx.Err() == context.Canceled && errors.Is(err, context.Canceled)
 }
 
 func inferenceFailureKind(ctx context.Context, err error, sent bool) string {
@@ -203,7 +206,7 @@ func inferenceFailureKind(ctx context.Context, err error, sent bool) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown) {
+	if inferenceCallerCanceled(ctx, err) {
 		return "caller_canceled"
 	}
 	if !sent {
