@@ -19,7 +19,7 @@ import (
 
 func Open(t testing.TB, dir string, options ...sqlite.ChannelOption) (*sqlite.Store, *sqlite.Channels) {
 	t.Helper()
-	store, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+	store, err := OpenDatabase(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	root, err := os.OpenRoot(dir)

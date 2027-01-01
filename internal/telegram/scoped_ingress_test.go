@@ -27,6 +27,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/vision"
 )
 
@@ -35,7 +36,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -140,7 +141,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -189,7 +190,7 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -257,7 +258,7 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	defer daily.Close()
 	ctx = servicelog.WithLogger(ctx, daily.Logger())
 	path := filepath.Join(dir, sqlite.Filename)
-	store, err := sqlite.Open(ctx, path)
+	store, err := storetest.OpenDatabase(ctx, path)
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)

@@ -331,6 +331,8 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 		{name: "summary would grow context", summary: strings.Repeat("long summary ", 50), noSavings: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Both connections are local to this case and use its own database.
+			t.Parallel()
 			store, path := fixtureStore(t)
 			writer, err := OpenExisting(t.Context(), path)
 			require.NoError(t, err)

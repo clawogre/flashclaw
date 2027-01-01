@@ -25,6 +25,7 @@ import (
 	"flashclaw/internal/conversation/conversationtest"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -32,7 +33,7 @@ import (
 func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -101,7 +102,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -193,7 +194,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)

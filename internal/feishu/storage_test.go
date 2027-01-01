@@ -23,7 +23,7 @@ func testChannels(t testing.TB) *sqlite.Channels {
 
 func openTestStore(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels, func()) {
 	t.Helper()
-	store, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	closeStore := sync.OnceFunc(func() { require.NoError(t, store.Close()) })
 	t.Cleanup(closeStore)

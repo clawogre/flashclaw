@@ -34,7 +34,7 @@ type modelHistoryFixture struct {
 func openModelHistory(t *testing.T, path string, key conversation.Key) *modelHistoryFixture {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-	db, err := sqlite.Open(t.Context(), path)
+	db, err := storetest.OpenDatabase(t.Context(), path)
 	require.NoError(t, err)
 	closeDB := sync.OnceValue(db.Close)
 	t.Cleanup(func() { require.NoError(t, closeDB()) })
@@ -81,7 +81,7 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 				var db *sqlite.Store
 				open := func() *sqlite.TextHistory {
 					var err error
-					db, err = sqlite.Open(t.Context(), path)
+					db, err = storetest.OpenDatabase(t.Context(), path)
 					require.NoError(t, err)
 					history, err := db.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
 						func(context.Context, sqlite.Identity) error { return nil }, false)

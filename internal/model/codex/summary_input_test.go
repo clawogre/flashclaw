@@ -30,6 +30,8 @@ func TestSummaryOperationsSendFullInput(t *testing.T) {
 				for _, status := range []int{http.StatusOK, http.StatusRequestEntityTooLarge, http.StatusBadRequest} {
 					name := fmt.Sprintf("%s/%s/image=%t/status=%d", backend, operation, withImage, status)
 					t.Run(name, func(t *testing.T) {
+						// Each case has its own database, provider and transport.
+						t.Parallel()
 						testFullSummaryInput(t, backend, operation, large, withImage, status)
 					})
 				}

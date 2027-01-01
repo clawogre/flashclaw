@@ -12,15 +12,17 @@
 
 ## 验证与生成代码
 
-面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器在一个 `CI checks` Job 内执行。
+面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器并行执行一个质量检查 Job 和四个 Go 竞态测试 Job。
 
 - Go 源码与质量检查运行 `go mod tidy`、`go fmt ./...`、`go generate ./...`、`go fix -diff ./...`、`go vet -v ./...`、golangci-lint v2.15.0 和 `go build -v ./...`。`go fix -diff` 只打印建议补丁，不改文件，有建议时检查失败。
 - Shell 与 RPM 检查对已跟踪的 Shell 脚本和 DEB 安装脚本运行语法检查与 ShellCheck，并执行 RPM 初始化测试。安装、升级和卸载不在常规 PR CI 中执行；需要时在全新、未启动 systemd 的一次性容器内手动运行 `scripts/test-packages.sh rpm` 或 `scripts/test-packages.sh deb`。
-- Go 竞态测试在构建通过后最后运行 `go test -race ./...`。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
+- Go 竞态测试将 `internal/feishu`、`internal/telegram` 和 `internal/model/codex` 各放在一个 Job，其余包由 `go list -race ./...` 枚举后精确排除这三个包（不排除子包）。枚举失败或分组不完整时检查失败。各组运行 `go test -race -count=1 -json`，不复用上次测试结果，保留失败输出，并在 Job 摘要列出最慢的包和测试。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
 
-检查按顺序串行执行。命令非零退出，或执行后发现已跟踪文件发生变化（包括暂存、修改和删除）或留下未被忽略的新文件，都会使当前检查失败，日志列出有变化的路径。只新增被忽略的文件不算失败。不恢复 checkout，也不执行后续检查。
+竞态测试各组共用独立于 Quality 的 Go 构建缓存。PR 缓存未命中时仅由 `Race (remaining)` 写入；主分支在 Go 依赖或缓存配置变更时预编译竞态测试以供后续 PR 恢复，缓存不可用时正常重新编译。预编译不替代任何 PR 检查。
 
-同一个 PR 的新运行会取消旧运行，转回草稿也会触发取消。草稿不执行检查，显示为 `Draft (not run)`。`CI checks` 在所有检查都成功时才通过，不再另起汇总 Job。`./scripts/check.sh` 仍可用于本地离线检查。
+每个 Job 使用独立的 checkout，组内检查按顺序执行。命令非零退出，或执行后发现已跟踪文件发生变化（包括暂存、修改和删除）或留下未被忽略的新文件，都会使当前检查失败；工作树检查失败时会列出变化路径。只新增被忽略的文件不算失败。不恢复 checkout，也不执行本组后续检查；其他 Job 可以继续。
+
+同一个 PR 的新运行会取消旧运行，转回草稿也会触发取消。草稿不运行检查，各 Job 都标记为跳过，且汇总不使用 `CI checks` 名称，避免同一提交转为非草稿时沿用旧的跳过状态。非草稿的汇总 Job `CI checks` 只在五个 Job 全部成功时通过；任一项失败、取消或跳过都不能通过。`./scripts/check.sh` 仍可用于本地离线检查。
 
 工作流本身不会为 `main` 配置分支保护。合并前，仓库维护者必须在 GitHub 上确认 `CI checks` 已针对 PR 当前的最新提交通过。
 
@@ -29,6 +31,8 @@ Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/000
 `00002_session_id.sql` 将会话表的旧路由字段重命名为 `session_id`。已启用的单库在服务启动时由 Goose 按顺序迁移。迁移保留历史及其他记录，运行时在首次需要 ID 时替换旧格式值。
 
 `sqlc.yaml` 只有一个 SQLite 生成配置，使用上述 schema 和命名查询。数据库约束用于保证行和引用有效，例如唯一键、外键、状态与字段的一致性。创建间隔、图片处理尺寸和命令输出截断等可调整的产品策略由 Go 层校验；不要把这些数值再写一份到表约束里。部署和回滚时保留旧文件，步骤见 [SQLite 切换指南](sqlite-cutover.md)。发布后不要改写已发布的迁移。表结构变更追加更高编号的事务性迁移，默认保留已有数据；CI 同时验证空库初始化及上一版带代表性数据的库升级，并核对迁移后数据和约束。修改迁移或查询 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交对应的生成代码。
+
+普通集成测试用 `storetest.Open`（需要自定义媒体根或关闭时机时用 `storetest.OpenDatabase`）。每个测试进程从本次源码迁移一份空库，各用例复制成独立的 SQLite 文件；重启用例仍重开原文件。专门验证新建库、升级或迁移回滚的用例直接调用实际初始化入口。
 
 可用 `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与共用 SQLite 的集成测试。
 
