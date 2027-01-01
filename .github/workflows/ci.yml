@@ -116,7 +116,9 @@ jobs:
     steps: *race-steps
 
   checks:
-    name: CI checks
+    # GitHub treats a skipped required check as passing. Do not create that
+    # check context for a draft that might become ready without a new commit.
+    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
     needs: [quality, race-feishu, race-telegram, race-codex, race-remaining]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
