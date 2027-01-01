@@ -37,7 +37,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			dir := media.mediaRoot()
 			key := conversation.Key{ChatID: -34, ThreadID: 56}
 			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
-			database, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+			database, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 			require.NoError(t, err)
 			root, err := os.OpenRoot(dir)
 			require.NoError(t, err)

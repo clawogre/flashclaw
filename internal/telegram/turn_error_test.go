@@ -29,6 +29,7 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -276,7 +277,7 @@ func assertFullNoticePre(t *testing.T, raw, text string) {
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	key := conversation.Key{ChatID: 40}
 	dir := t.TempDir()
-	database, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+	database, err := storetest.OpenDatabase(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)

@@ -12,13 +12,14 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/viking/vikingtest"
 )
 
 func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(root, sqlite.Filename))
+	store, err := storetest.OpenDatabase(ctx, filepath.Join(root, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot", Principal: "owner",
@@ -86,7 +87,7 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 func openTestWorkspace(t *testing.T, channel string) (string, *sqlite.Store, sqlite.Identity, sqlite.Scope) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+	store, err := storetest.OpenDatabase(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	identity := sqlite.Identity{Channel: channel, Connector: "fixture", Principal: "owner",

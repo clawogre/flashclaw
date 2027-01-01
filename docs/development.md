@@ -30,6 +30,8 @@ Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/000
 
 `sqlc.yaml` 只有一个 SQLite 生成配置，使用上述 schema 和命名查询。数据库约束用于保证行和引用有效，例如唯一键、外键、状态与字段的一致性。创建间隔、图片处理尺寸和命令输出截断等可调整的产品策略由 Go 层校验；不要把这些数值再写一份到表约束里。部署和回滚时保留旧文件，步骤见 [SQLite 切换指南](sqlite-cutover.md)。发布后不要改写已发布的迁移。表结构变更追加更高编号的事务性迁移，默认保留已有数据；CI 同时验证空库初始化及上一版带代表性数据的库升级，并核对迁移后数据和约束。修改迁移或查询 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交对应的生成代码。
 
+普通集成测试用 `storetest.Open`（需要自定义媒体根或关闭时机时用 `storetest.OpenDatabase`）。每个测试进程从本次源码迁移一份空库，各用例复制成独立的 SQLite 文件；重启用例仍重开原文件。专门验证新建库、升级或迁移回滚的用例直接调用实际初始化入口。
+
 可用 `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与共用 SQLite 的集成测试。
 
 ## 避免反复触发 go fix

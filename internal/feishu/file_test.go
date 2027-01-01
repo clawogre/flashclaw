@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestFeishuFileIngress(t *testing.T) {
@@ -96,7 +97,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+			store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 			require.NoError(t, err)
 			defer store.Close()
 			root, err := os.OpenRoot(dir)
@@ -628,7 +629,7 @@ func TestFeishuFileStreamsBeforeEOF(t *testing.T) {
 			defer cancel()
 			dir := t.TempDir()
 			t.Setenv("TMPDIR", t.TempDir())
-			store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+			store, err := storetest.OpenDatabase(ctx, filepath.Join(dir, sqlite.Filename))
 			require.NoError(t, err)
 			defer store.Close()
 			root, err := os.OpenRoot(dir)

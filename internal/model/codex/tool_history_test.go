@@ -24,7 +24,7 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 	var database *sqlite.Store
 	open := func() *sqlite.TextHistory {
 		var err error
-		database, err = sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+		database, err = storetest.OpenDatabase(t.Context(), filepath.Join(dir, sqlite.Filename))
 		require.NoError(t, err)
 		history, err := database.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
 			func(context.Context, sqlite.Identity) error { return nil }, false)
