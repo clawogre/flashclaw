@@ -97,6 +97,7 @@ func TestInferenceCircuitCodexCredentialRead(t *testing.T) {
 		name    string
 		readErr error
 		cancel  bool
+		summary bool
 	}{
 		{name: "caller cancellation", readErr: context.Canceled, cancel: true},
 		{name: "transport cancellation", readErr: context.Canceled},
@@ -104,6 +105,8 @@ func TestInferenceCircuitCodexCredentialRead(t *testing.T) {
 		{name: "interrupted read", readErr: io.ErrUnexpectedEOF},
 		{name: "malformed JSON", readErr: io.EOF},
 		{name: "malformed JSON with independent cancellation", readErr: io.EOF, cancel: true},
+		{name: "summary caller cancellation", readErr: context.Canceled, cancel: true, summary: true},
+		{name: "summary malformed JSON with independent cancellation", readErr: io.EOF, cancel: true, summary: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			circuit := model.NewInferenceCircuit(nil)
@@ -136,24 +139,35 @@ func TestInferenceCircuitCodexCredentialRead(t *testing.T) {
 				emitCompletion(w, followUpTestAnswer("fixture answer"))
 				return w.Result(), nil
 			})
-			_, err := summaryTestComplete(ctx, p)
+			call := func(ctx context.Context) (string, error) {
+				if tc.summary {
+					return p.Summarize(ctx, "fixture transcript")
+				}
+				return summaryTestComplete(ctx, p)
+			}
+			_, err := call(ctx)
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), private)
 			assert.Equal(t, 1, refreshes)
 			assert.Zero(t, posts, "failed credential preparation must not send inference")
+			if tc.cancel {
+				// Codex still returns the caller's interruption. Whether the
+				// earlier response independently failed is tested by admission.
+				assert.ErrorIs(t, err, context.Canceled)
+			} else {
+				assert.NotErrorIs(t, err, context.Canceled)
+				assert.ErrorContains(t, err, "invalid token response")
+			}
 			if tc.cancel && tc.readErr == context.Canceled {
-				require.ErrorIs(t, err, context.Canceled)
 				// The caller can try again after credentials are made available.
 				cred := credentials{Access: testAccess, Refresh: testRefresh, Account: testAccount, Expires: time.Now().Add(time.Hour)}
 				require.NoError(t, writePrivate(filepath.Join(p.session.state, tokenFile), cred))
-				got, err := summaryTestComplete(t.Context(), p)
+				got, err := call(t.Context())
 				require.NoError(t, err)
 				assert.Equal(t, "fixture answer", got)
 				assert.Equal(t, 1, posts)
 			} else {
-				assert.NotErrorIs(t, err, context.Canceled)
-				assert.ErrorContains(t, err, "invalid token response")
-				_, err := summaryTestComplete(t.Context(), p)
+				_, err := call(t.Context())
 				require.ErrorContains(t, err, "模型调用已暂停")
 				assert.Zero(t, posts)
 			}

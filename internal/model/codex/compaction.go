@@ -92,8 +92,8 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if ended := ctx.Err(); ended != nil {
+		return "", inference.FinishInterrupted(ctx, err, ended)
 	}
 	return summary, err
 }

@@ -196,6 +196,16 @@ func (s *InferenceSequence) Finish(ctx context.Context, err error) error {
 	return err
 }
 
+// FinishInterrupted preserves the existing caller-facing interruption while
+// settling an independent failure observed before the interruption masked it.
+func (s *InferenceSequence) FinishInterrupted(ctx context.Context, observed, interruption error) error {
+	if observed == nil {
+		observed = interruption
+	}
+	_ = s.Finish(ctx, observed)
+	return interruption
+}
+
 func isModelPreparationFailure(ctx context.Context, err error) bool {
 	// A nested summary owns its own result. History failures and wakes
 	// without a usable timer batch are not model preparation failures.

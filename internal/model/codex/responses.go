@@ -298,9 +298,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return validateCalls(calls, known, seen)
 		})
-		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || err != nil ||
+		if ended := ctx.Err(); ended != nil && (!conversation.IsShutdown(ctx) || err != nil ||
 			len(calls) != 0 || completed.finalAssistantText() == "") {
-			return "", ctx.Err()
+			return "", inference.FinishInterrupted(ctx, err, ended)
 		}
 		err = inference.Finish(ctx, err)
 		if inference.Retry(ctx, err) {

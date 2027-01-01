@@ -434,8 +434,8 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
 		return err
 	})
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if ended := ctx.Err(); ended != nil {
+		return "", inference.FinishInterrupted(ctx, err, ended)
 	}
 	return summary, err
 }
