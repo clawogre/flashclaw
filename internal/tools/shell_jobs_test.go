@@ -443,8 +443,6 @@ func TestQueryShellWait(t *testing.T) {
 
 func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
 	store := openShellTestStore(t, t.TempDir())
 	lifetime := t.Context()
 	if scenario == "timeout" || scenario == "refresh failure" {
@@ -472,8 +470,12 @@ func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
 	shells.mu.Unlock()
 	threshold := make(chan time.Time)
 	close(threshold)
+	// Start the test watchdog after fixture setup. The timeout cases use
+	// the separate query wait override, not this deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
 	value, err := shells.awaitHandoff(ctx, func() bool { return true }, job, nil, threshold)
-	require.NoError(t, err)
+	require.NoError(t, err, "prepare background shell fixture")
 	started, ok := value.(shellStartResult)
 	require.True(t, ok)
 	args := fmt.Sprintf(`{"id":%q}`, started.ID)
