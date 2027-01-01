@@ -107,6 +107,7 @@ func TestFitLosslessWebPLimitsRetriesAndPreservesFirstSize(t *testing.T) {
 }
 
 func TestPrepareImageCompressesBytesBeforeReducingDimensions(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	const w, h = 1300, 1320
 	original := image.NewNRGBA(image.Rect(0, 0, w, h))
@@ -157,6 +158,7 @@ func jpegWithOrientation(t *testing.T, width, height, orientation int, order bin
 }
 
 func TestPrepareOversizeJPEGOrientation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		orientation int
@@ -173,6 +175,7 @@ func TestPrepareOversizeJPEGOrientation(t *testing.T) {
 		{"unusable tag", 9, [4]uint8{30, 80, 130, 180}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var order binary.ByteOrder = binary.LittleEndian
 			if tc.orientation%2 == 0 {
 				order = binary.BigEndian
