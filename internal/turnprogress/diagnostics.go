@@ -121,21 +121,26 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
-// ModelFailureExplanation appends only observed inference facts, never wire
-// content or the transport error. Command replies can use it without quoting
-// an original error or changing their delivery path.
+// ModelFailureExplanation appends observed inference facts or a safe local
+// explanation, never wire content or a raw transport error.
 func ModelFailureExplanation(err error, detail string) string {
-	inference, observed := model.InferenceFailureDiagnostic(err)
-	if !observed {
-		return detail
+	if local := model.LocalInferenceExplanation(err); local != "" {
+		return appendModelFailureDetail(err, detail, local)
 	}
+	if inference, ok := model.InferenceFailureDiagnostic(err); ok {
+		return appendModelFailureDetail(err, detail, describeInferenceFailure(inference))
+	}
+	return detail
+}
+
+func appendModelFailureDetail(err error, detail, explanation string) string {
 	if detail == "" && errors.Is(err, conversation.ErrCompaction) {
 		_, detail = SharedTurnErrorDetails(err)
 	}
-	if detail != "" {
-		detail += "\n"
+	if detail == "" {
+		return explanation
 	}
-	return detail + describeInferenceFailure(inference)
+	return detail + "\n" + explanation
 }
 
 // PlanModelTurnError adds a safe explanation of observed model failures. An
@@ -161,6 +166,9 @@ func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version st
 			detail += "\n"
 		}
 		detail += "未能取得完整原始错误（" + unavailable + "），未发送不完整内容。"
+	}
+	if model.LocalInferenceExplanation(err) != "" {
+		return PlanTurnError(detail, "", timestamp, turnID, reason, version, maxInlineBytes, fits)
 	}
 	if inference, observed := model.InferenceFailureDiagnostic(err); observed && (inference.Stage == model.InferenceRequest || inference.Problem == model.InferenceTimeout || inference.Problem == model.InferenceReadInterrupted) {
 		// A transport failure has no trustworthy upstream error to quote.

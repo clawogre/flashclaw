@@ -947,3 +947,48 @@ func TestChatTokenBudgetComposition(t *testing.T) {
 		})
 	}
 }
+
+func TestConfiguredModelsShareOneInferenceCircuit(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var hosts []string
+	http.DefaultTransport = dispatchTestTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		hosts = append(hosts, req.URL.Hostname())
+		w := httptest.NewRecorder()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return w.Result(), nil
+	})
+	cfg := config.Config{
+		Providers: map[string]config.Provider{
+			"chat":    {Backend: "openai-compatible", BaseURL: "https://chat.invalid/v1", APIKey: "chat-fixture"},
+			"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "summary-fixture"},
+			"memory":  {Backend: "openai-compatible", BaseURL: "https://memory.invalid/v1", APIKey: "memory-fixture"},
+		},
+		Model: config.Model{Ref: "chat/fixture"}, SummaryModel: &config.Model{Ref: "summary/fixture"}, MemoryModel: &config.Model{Ref: "memory/fixture"},
+	}
+	models, err := modelsFromConfig(cfg, "primary channel fixture", nil, nil)
+	require.NoError(t, err)
+	// Dual-channel startup constructs a second chat model from the same
+	// configured provider; topic selection also constructs a new instance.
+	feishuModel, err := models.providers["chat"].newModel("fixture", cfg.Model, "second channel fixture", nil, nil, models.chatTokenBudget)
+	require.NoError(t, err)
+	topic, err := models.ResolveTopicModel("chat/topic-fixture", "")
+	require.NoError(t, err)
+	ctx := t.Context()
+	messages := []conversation.Message{{Role: "user", Content: "fixture"}}
+	for _, provider := range []conversation.Model{models, feishuModel, topic} {
+		for range 3 {
+			_, err := provider.Complete(ctx, messages)
+			require.ErrorContains(t, err, "503")
+		}
+	}
+	_, err = models.Summarize(ctx, "compaction fixture")
+	require.ErrorContains(t, err, "503")
+	_, err = models.SummarizeDailyMemory(ctx, "memory fixture", nil)
+	require.ErrorContains(t, err, "503")
+	_, err = topic.Complete(ctx, messages)
+	require.ErrorContains(t, err, "模型调用已暂停")
+	require.Len(t, hosts, 11)
+	assert.Equal(t, []string{"summary.invalid", "memory.invalid"}, hosts[9:])
+}

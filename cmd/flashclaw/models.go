@@ -44,6 +44,7 @@ type turnModels struct {
 }
 
 type configuredProvider struct {
+	circuit        *model.InferenceCircuit
 	connection     config.Provider
 	oauth          *codex.Session
 	responsesProxy *codex.LocalProxy
@@ -216,8 +217,9 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 		layout = layouts[0]
 	}
 	var oauth *codex.Session
+	circuit := model.NewInferenceCircuit(logger)
 	for id, connection := range cfg.Providers {
-		provider := configuredProvider{connection: connection}
+		provider := configuredProvider{connection: connection, circuit: circuit}
 		if id == "" || strings.TrimSpace(id) != id || strings.Contains(id, "/") {
 			return turnModels{}, errors.New("providers IDs must be nonempty and cannot contain '/' or surrounding whitespace")
 		}
@@ -357,21 +359,21 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		if err != nil {
 			return nil, err
 		}
-		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+		return backend.WithInferenceCircuit(p.circuit).WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	if p.responsesProxy != nil {
 		backend, err := p.responsesProxy.NewModel(name, prompt, params.ReasoningEffort)
 		if err != nil {
 			return nil, err
 		}
-		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+		return backend.WithInferenceCircuit(p.circuit).WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	if p.connection.Backend == "ark-agent-plan" {
 		backend, err := codex.NewArkPlanModel(name, prompt, params.ReasoningEffort, strings.TrimSpace(p.connection.APIKey))
 		if err != nil {
 			return nil, err
 		}
-		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+		return backend.WithInferenceCircuit(p.circuit).WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	var backend *model.OpenAI
 	switch {
@@ -385,5 +387,5 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	if err != nil {
 		return nil, err
 	}
-	return backend.WithReasoningEffort(params.ReasoningEffort).WithTools(registry).WithImageRequestBudget(budget), nil
+	return backend.WithInferenceCircuit(p.circuit).WithReasoningEffort(params.ReasoningEffort).WithTools(registry).WithImageRequestBudget(budget), nil
 }

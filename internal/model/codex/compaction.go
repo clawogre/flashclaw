@@ -34,6 +34,11 @@ func (m *Model) SummarizeDailyMemory(ctx context.Context, input string, imageIDs
 }
 
 func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
+	inference := m.circuit.Sequence()
+	defer func() { err = inference.Finish(ctx, err) }()
+	if err := inference.Begin(ctx); err != nil {
+		return "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -83,12 +88,12 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		}
 		return "", err
 	}
-	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
+	_, err = m.completeRound(inference.Transport(ctx), body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if ended := ctx.Err(); ended != nil {
+		return "", inference.FinishInterrupted(ctx, err, ended)
 	}
 	return summary, err
 }

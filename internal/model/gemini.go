@@ -74,7 +74,7 @@ func (g *Gemini) request(ctx context.Context, method, path string, body []byte) 
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	resp, err := g.http.Do(req)
+	resp, err := DoInferenceHTTP(&g.http, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

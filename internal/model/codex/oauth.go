@@ -18,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"flashclaw/internal/model"
 )
 
 // Public Codex OAuth client identifier also used by OpenClaw. This is not a secret.
@@ -142,7 +144,7 @@ func (c client) post(ctx context.Context, uri, contentType string, body io.Reade
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := model.DoInferenceHTTP(c.http, req)
 	if err != nil {
 		return resp, &transportError{cause: err}
 	}
@@ -215,6 +217,9 @@ func (c client) fetchToken(ctx context.Context, form url.Values, previous creden
 	}
 	var token oauthResponse
 	if err := decodeJSONBody(resp.Body, &token); err != nil {
+		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+			return credentials{}, context.Canceled
+		}
 		return credentials{}, errors.New("invalid token response")
 	}
 	if token.Refresh == "" {
