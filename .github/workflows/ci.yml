@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   quality:
-    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'Quality' }}
+    name: Quality
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     defaults: &checked-shell
