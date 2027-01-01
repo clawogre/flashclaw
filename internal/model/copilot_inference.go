@@ -234,7 +234,9 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 		}
 	}
 	phase, loss := "request", "no_response"
+	var diagnostic *InferenceDiagnostic
 	var preview []byte
+	defer func() { err = diagnostic.Wrap(err) }()
 	defer func() {
 		if err == nil {
 			phase = ""
@@ -255,12 +257,14 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 		attempt.UseMessagesUsage()
 	}
 	inference := c.session.inferenceSession()
+	diagnostic = BeginInferenceDiagnostic()
 	resp, err := inference.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
 	if err != nil {
 		return openAIChoice{}, err
 	}
 	defer resp.Body.Close()
+	diagnostic.Response(resp, true)
 	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
@@ -276,19 +280,21 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 	phase, loss = "response", "untrusted_response_body"
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if media != "text/event-stream" {
+		diagnostic.Mark(InferenceWrongMedia)
 		return openAIChoice{}, errCopilotStream
 	}
 	// The parsed preview excludes ignored events, opaque reasoning and tool
 	// arguments. Raw SSE may contain credentials anywhere, including in fields
 	// deliberately ignored by both protocol parsers.
 	loss = "untrusted_sse_wire"
-	choice, err := c.readStream(resp.Body, generation, IsBackgroundMemory(operation), attempt)
+	choice, err := c.readStream(resp.Body, generation, IsBackgroundMemory(operation), attempt, diagnostic)
 	if err != nil {
 		if dispatch.Err() != nil {
 			return openAIChoice{}, dispatch.Err()
 		}
 		return openAIChoice{}, err
 	}
+	diagnostic.Stage = InferenceValidate
 	calls, err := choice.toolCalls()
 	if err != nil {
 		return openAIChoice{}, errInvalidOpenAIToolCall
@@ -350,7 +356,8 @@ func copilotValueContains(value any, token string, rejectEscapes bool) bool {
 }
 
 // Consume only completed output. Partial calls must never reach the tool loop.
-func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
+func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool, attempt *servicelog.InferenceAttempt, diagnostic *InferenceDiagnostic) (openAIChoice, error) {
+	body = diagnostic.TrackBody(body)
 	const streamLimit = 16 << 20
 	if !unbounded {
 		body = io.LimitReader(body, streamLimit+1)
@@ -365,7 +372,8 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		if !unbounded {
 			total += len(line) + 1
 			if total > streamLimit {
-				break
+				diagnostic.Mark(InferenceReadLimit)
+				return openAIChoice{}, errCopilotStream
 			}
 		}
 		if payload, ok := bytes.CutPrefix(line, []byte("data:")); ok {
@@ -384,7 +392,8 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		}
 		if !jsontext.Value(data.Bytes()).IsValid() || jsonv2.Unmarshal(data.Bytes(), &envelope) != nil {
 			attempt.StreamFrame(arrived, "malformed", data.Len())
-			break
+			diagnostic.Mark(InferenceMalformed)
+			return openAIChoice{}, errCopilotStream
 		}
 		attempt.StreamFrame(arrived, envelope.Type, data.Len())
 		if attempt != nil || generation.GenAIEnabled() {
@@ -399,6 +408,12 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 			generation.CompletionStarted()
 		}
 		if c.endpoint == copilotMessagesPath {
+			switch envelope.Type {
+			case "message_stop":
+				diagnostic.ObserveTerminal(envelope.Type)
+			case "error":
+				diagnostic.Mark(InferenceExplicitFailure)
+			}
 			choice, done, err := claude.consume(envelope.Type, data.Bytes())
 			if done {
 				switch claude.stop {
@@ -412,8 +427,13 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		} else {
 			switch envelope.Type {
 			case "response.completed", "response.failed", "response.incomplete", "response.cancelled":
+				diagnostic.ObserveTerminal(envelope.Type)
+				if envelope.Type != "response.completed" {
+					diagnostic.Mark(InferenceExplicitFailure)
+				}
 				return readCopilotResponse(data.Bytes(), c.token, envelope.Type, arrived, attempt, &preview)
 			case "error":
+				diagnostic.Mark(InferenceExplicitFailure)
 				return openAIChoice{}, errCopilotStream
 			default:
 				if !unbounded {
@@ -422,6 +442,11 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 			}
 		}
 		data.Reset()
+	}
+	if err := reader.Err(); err != nil {
+		diagnostic.ReadError(err)
+	} else {
+		diagnostic.EndStream()
 	}
 	return openAIChoice{}, errCopilotStream
 }
@@ -491,6 +516,7 @@ type copilotSummaryKey struct {
 	item  string
 	index int
 }
+
 type copilotProgress struct {
 	ResponsesPreview
 	seen  map[copilotSummaryKey]bool

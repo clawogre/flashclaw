@@ -808,8 +808,12 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
 		return p.copilotInference.chat(ctx, body, operation, p.name, imageCount, fromTool, validate)
 	}
+	var diagnostic *InferenceDiagnostic
+	defer func() { err = diagnostic.Wrap(err) }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {
+		diagnostic = BeginInferenceDiagnostic()
+		diagnostic.Mark(InferenceNotBuilt)
 		return choice, errors.New("create model request")
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -840,10 +844,12 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	attempt = servicelog.StartInference(dispatch, backend, operation, p.name, len(body), imageCount)
 	req = req.WithContext(requestCtx)
 	logOpenAIJSONBody(attempt, "request", req.Header.Get("Content-Type"), body, nil, false)
+	diagnostic = BeginInferenceDiagnostic()
 	resp, err := p.http.Do(req)
 	if err != nil {
 		outcome := "no_response"
 		if resp != nil {
+			diagnostic.Status = resp.StatusCode
 			attempt.HTTP(resp.StatusCode)
 			outcome = "response_unavailable"
 		}
@@ -852,9 +858,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		if requestCtx.Err() != nil {
 			return choice, requestCtx.Err()
 		}
-		return choice, errors.New("model request failed")
+		return choice, RedactedInferenceTransportError("model request failed", err)
 	}
 	defer resp.Body.Close()
+	diagnostic.Response(resp, false)
 	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	rawBody := resp.Body
@@ -867,6 +874,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
 		b, readErr := ReadProviderErrorBody(resp, maxResponseBytes)
 		timer.Stop()
+		diagnostic.ObserveBody(len(b))
 		logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, readErr, len(b) > maxResponseBytes)
 		if readErr != nil {
 			generation.Interrupted(readErr)
@@ -932,13 +940,16 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		response = io.LimitReader(response, maxResponseBytes+1)
 	}
 	b, err := io.ReadAll(response)
+	diagnostic.ObserveBody(len(b))
 	logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, err, !unbounded && len(b) > maxResponseBytes)
 	if err != nil {
 		generation.Interrupted(err)
 		generation.Interrupted(requestCtx.Err())
+		diagnostic.ReadError(err)
 		return choice, errors.New("read model response")
 	}
 	if !unbounded && len(b) > maxResponseBytes {
+		diagnostic.Mark(InferenceReadLimit)
 		return choice, errors.New("model response exceeds size limit")
 	}
 	phase = "decode_response"
@@ -955,6 +966,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if err != nil {
 		logOpenAIDecodeFailure(attempt, b, err)
+		if len(b) == 0 {
+			diagnostic.Mark(InferenceEmpty)
+		} else {
+			diagnostic.Mark(InferenceMalformed)
+		}
 		return choice, errors.New("invalid model response")
 	}
 	attempt.Usage(result.Usage)
@@ -968,6 +984,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	phase = "validate_response"
 	if err := requestCtx.Err(); err != nil {
 		return choice, err
+	}
+	diagnostic.Stage = InferenceValidate
+	if len(result.Choices) == 0 {
+		diagnostic.Mark(InferenceEmpty)
 	}
 	err = validate(choice)
 	if err != nil {

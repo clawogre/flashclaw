@@ -1,6 +1,7 @@
 package turnprogress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -286,4 +287,62 @@ func TestSharedTurnErrorDetails(t *testing.T) {
 		assert.Empty(t, reason)
 		assert.Empty(t, detail)
 	})
+}
+
+func TestModelFailureNoticeForCompactionStreamDeadline(t *testing.T) {
+	const (
+		private = "https://fixture-user:fixture-password@fixture.invalid/response?token=fixture-key"
+		payload = "private-partial-stream"
+	)
+	d := model.BeginInferenceDiagnostic()
+	d.Response(&http.Response{StatusCode: http.StatusOK}, true)
+	_, err := io.Copy(io.Discard, d.TrackBody(strings.NewReader(payload)))
+	require.NoError(t, err)
+	d.ObserveTerminal("not-a-known-event-" + private)
+	cause := fmt.Errorf("%s: %w", private, context.DeadlineExceeded)
+	failure := fmt.Errorf("%w: %w", conversation.ErrCompaction, d.Wrap(cause))
+	require.ErrorIs(t, failure, context.DeadlineExceeded)
+	assert.Empty(t, d.Terminal())
+
+	for _, fits := range []bool{true, false} {
+		notice := PlanModelTurnError(failure, "", "time", "fixture", "compaction_failed", "version", MaxUTF16*3, func(string) bool { return fits })
+		assert.Contains(t, notice.Text, "上下文压缩失败，原历史已保留。")
+		assert.Contains(t, notice.Text, "已收到 HTTP 200；读取模型流时超时（已收到流式数据，但未收到结束标记）")
+		assert.Contains(t, notice.Text, "具体原因尚未确定。")
+		assert.Contains(t, notice.Text, "排障编号：fixture · compaction_failed")
+		assert.NotContains(t, notice.Text, private)
+		assert.NotContains(t, notice.Text, payload)
+		assert.Empty(t, notice.Attachment)
+	}
+
+	core, entries := observer.New(zap.WarnLevel)
+	LogTurnError(zap.New(core), "model failure", failure, "safe fixture", "compaction_failed", time.Now())
+	require.Len(t, entries.All(), 1)
+	fields := entries.All()[0].ContextMap()
+	assert.Equal(t, "stream", fields["model_failure_stage"])
+	assert.Equal(t, "timeout", fields["model_failure_kind"])
+	assert.EqualValues(t, http.StatusOK, fields["model_http_status"])
+	assert.Equal(t, true, fields["model_received_body"])
+	assert.Empty(t, fields["model_terminal"])
+	assert.NotContains(t, fmt.Sprint(fields), private)
+	assert.NotContains(t, fmt.Sprint(fields), payload)
+}
+
+func TestInferenceFailureDescriptionUsesOnlyObservedFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		d    model.InferenceDiagnostic
+		want string
+	}{
+		{name: "before headers", d: model.InferenceDiagnostic{Stage: model.InferenceRequest, Problem: model.InferenceTimeout}, want: "未收到 HTTP 响应"},
+		{name: "known rejection", d: model.InferenceDiagnostic{Stage: model.InferenceHTTP, Status: 429}, want: "已收到 HTTP 429"},
+		{name: "elapsed", d: model.InferenceDiagnostic{Stage: model.InferenceStream, Status: 200, Problem: model.InferenceTimeout, ReceivedBody: true, Elapsed: 300*time.Second + 16*time.Millisecond}, want: "请求耗时约 300 秒"},
+		{name: "non-stream body", d: model.InferenceDiagnostic{Stage: model.InferenceBody, Status: 200, Problem: model.InferenceReadInterrupted, ReceivedBody: true}, want: "读取响应正文时中断（已收到部分响应正文）"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := describeInferenceFailure(tc.d)
+			assert.Contains(t, got, tc.want)
+			assert.NotContains(t, got, "HTTP 0")
+		})
+	}
 }

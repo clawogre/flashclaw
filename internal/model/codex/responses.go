@@ -500,6 +500,9 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	phase := "request"
 	var requestReason string
 	var attempt *servicelog.InferenceAttempt
+	var diagnostic *model.InferenceDiagnostic
+	// Keep the diagnostic outside the backend's existing provider-error wrapper.
+	defer func() { err = diagnostic.Wrap(err) }()
 	if options.backend != "" {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
@@ -549,6 +552,8 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	defer release()
+	diagnostic = model.BeginInferenceDiagnostic()
+	options.diagnostic = diagnostic
 	attempt = servicelog.StartInference(dispatch, m.provider(), operation, m.name, len(b), options.imageCount)
 	options.attempt = attempt
 	var resp *http.Response
@@ -564,6 +569,11 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		if err != nil {
 			if resp == nil {
 				requestReason = classifyRequestFailure(err)
+				if requestReason == "request_construction" {
+					diagnostic.Mark(model.InferenceNotBuilt)
+				}
+			} else {
+				diagnostic.Status = resp.StatusCode
 			}
 			if ctx.Err() != nil {
 				return completion{}, ctx.Err()
@@ -575,6 +585,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		}
 	}
 	defer resp.Body.Close()
+	diagnostic.Response(resp, true)
 	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	generation.CaptureResponse(resp)
@@ -593,6 +604,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if err := dispatch.Err(); err != nil {
 		return completion{}, err
 	}
+	diagnostic.Stage = model.InferenceValidate
 	err = validate(result)
 	if bad, ok := errors.AsType[*invalidResponseToolCall](err); ok {
 		var args string
@@ -828,6 +840,7 @@ type responseOptions struct {
 	reportSummary       func(string)
 	reportPublicSummary func(string, servicelog.PublicSummary)
 	attempt             *servicelog.InferenceAttempt
+	diagnostic          *model.InferenceDiagnostic
 	compaction          bool
 	generation          *tracing.Generation
 }
@@ -906,6 +919,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 	if resp.StatusCode != http.StatusOK {
 		tooLarge := options.compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
 		raw, readErr := model.ReadProviderErrorBody(resp, maxJSONResponseBytes)
+		options.diagnostic.ObserveBody(len(raw))
 		var payload struct{ Error model.InferenceError }
 		var decodeErr error
 		if readErr == nil && len(raw) <= maxJSONResponseBytes {
@@ -937,15 +951,24 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 	// Codex OAuth streams sometimes arrive without a Content-Type header, so an
 	// undeclared type is accepted only when the body starts with SSE framing.
 	// A response that declares another type is never treated as an event stream.
-	var stream io.Reader = resp.Body
+	stream := options.diagnostic.TrackBody(resp.Body)
 	if mt != "text/event-stream" {
 		if resp.Header.Get("Content-Type") != "" {
+			options.diagnostic.Mark(model.InferenceWrongMedia)
 			return completion{}, sseExpectedStream
 		}
-		body := bufio.NewReader(resp.Body)
+		body := bufio.NewReader(stream)
 		b, err := body.Peek(8)
 		options.generation.Interrupted(err)
 		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
+			switch {
+			case err != nil && !errors.Is(err, io.EOF):
+				options.diagnostic.ReadError(err)
+			case len(b) == 0 && errors.Is(err, io.EOF):
+				options.diagnostic.Mark(model.InferenceEmpty)
+			default:
+				options.diagnostic.Mark(model.InferenceWrongMedia)
+			}
 			return completion{}, sseExpectedStream
 		}
 		stream = body
@@ -1113,6 +1136,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				}
 				frame.WriteString(strings.TrimPrefix(data, " "))
 				if !unbounded && frame.Len() > maxSSEEventBytes {
+					options.diagnostic.Mark(model.InferenceReadLimit)
 					return completion{}, sseEventSizeLimit
 				}
 			}
@@ -1132,6 +1156,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		var ev streamEvent
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
 			options.attempt.StreamFrame(arrived, "malformed", len(data))
+			options.diagnostic.Mark(model.InferenceMalformed)
 			return completion{}, sseInvalidEvent
 		}
 		options.attempt.StreamFrame(arrived, ev.Type, len(data))
@@ -1161,6 +1186,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if options.operation != "model.compaction" && !unbounded {
 				deltaBytes += len(ev.Delta)
 				if deltaBytes > 128<<10 {
+					options.diagnostic.Mark(model.InferenceReadLimit)
 					return completion{}, sseTextSizeLimit
 				}
 			}
@@ -1171,6 +1197,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed":
+			options.diagnostic.ObserveTerminal(ev.Type)
 			if ev.Response.Status != "completed" && (options.backend != "" || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
 					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
@@ -1200,6 +1227,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			result.text = text
 			if strings.TrimSpace(result.text) == "" && len(result.calls()) == 0 {
+				options.diagnostic.Mark(model.InferenceEmpty)
 				return completion{}, sseEmptyCompletion
 			}
 			if jsontext.Value(data).IsValid() {
@@ -1212,6 +1240,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
+			options.diagnostic.ObserveTerminal(ev.Type)
+			options.diagnostic.Mark(model.InferenceExplicitFailure)
 			if options.compaction && ev.contextOverflow() {
 				return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
 			}
@@ -1254,6 +1284,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		}
 	}
 	if err := s.Err(); err != nil {
+		options.diagnostic.ReadError(err)
 		options.generation.Interrupted(err)
 		switch {
 		case err == context.Canceled || err == context.DeadlineExceeded:
@@ -1267,8 +1298,10 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		return completion{}, sseReadFailed
 	}
 	if !unbounded && limited.N == 0 {
+		options.diagnostic.Mark(model.InferenceReadLimit)
 		return completion{}, sseStreamSizeLimit
 	}
+	options.diagnostic.EndStream()
 	return completion{}, sseUnexpectedEOF
 }
 

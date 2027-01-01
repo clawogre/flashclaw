@@ -1,13 +1,9 @@
 package codex
 
 import (
-	"context"
 	"errors"
-	"io"
-	"net"
-	"net/url"
-	"os"
-	"syscall"
+
+	"flashclaw/internal/model"
 )
 
 type inferenceRequestError struct {
@@ -35,27 +31,5 @@ func classifyRequestFailure(err error) string {
 	if errors.As(err, &transport) && transport.construction {
 		return "request_construction"
 	}
-	// Client.Do wraps request failures in url.Error, whose Timeout method
-	// only checks its immediate cause.
-	if requestURL, ok := errors.AsType[*url.Error](err); ok {
-		err = requestURL.Err
-	}
-	var network net.Error
-	var dns *net.DNSError
-	switch {
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
-		errors.As(err, &network) && network.Timeout():
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.As(err, &dns):
-		return "dns"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "eof"
-	case errors.Is(err, net.ErrClosed), errors.Is(err, syscall.ECONNRESET),
-		errors.Is(err, syscall.ECONNABORTED), errors.Is(err, syscall.EPIPE):
-		return "connection_closed"
-	default:
-		return "unknown"
-	}
+	return model.InferenceTransportReason(err)
 }

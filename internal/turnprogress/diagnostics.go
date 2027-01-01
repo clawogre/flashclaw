@@ -121,9 +121,19 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
-// PlanModelTurnError displays the exact upstream error when available, otherwise
-// the actual local error. A classification is not required to show either.
+// PlanModelTurnError adds a safe explanation of observed model failures. An
+// explicitly delivered provider error remains separate from that explanation.
 func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
+	inference, observed := model.InferenceFailureDiagnostic(err)
+	if observed {
+		if detail == "" && errors.Is(err, conversation.ErrCompaction) {
+			_, detail = SharedTurnErrorDetails(err)
+		}
+		if detail != "" {
+			detail += "\n"
+		}
+		detail += describeInferenceFailure(inference)
+	}
 	text, state := model.ProviderOriginal(err)
 	var unavailable string
 	switch state {
@@ -143,6 +153,11 @@ func PlanModelTurnError(err error, detail, timestamp, turnID, reason, version st
 			detail += "\n"
 		}
 		detail += "未能取得完整原始错误（" + unavailable + "），未发送不完整内容。"
+	}
+	if observed && (inference.Stage == model.InferenceRequest || inference.Problem == model.InferenceTimeout || inference.Problem == model.InferenceReadInterrupted) {
+		// A transport failure has no trustworthy upstream error to quote.
+		// Do not turn a potentially credential-bearing cause into chat text.
+		return planTurnError(detail, "", timestamp, turnID, reason, version, "本地错误", maxInlineBytes, fits)
 	}
 	return planTurnError(detail, model.ProviderLocalError(err).Error(), timestamp, turnID, reason, version, "本地错误", maxInlineBytes, fits)
 }
@@ -210,6 +225,11 @@ func LogTurnError(logger *zap.Logger, message string, err error, diagnostic, rea
 	}
 	if request := codex.RequestFailureReason(err); request != "" {
 		fields = append(fields, zap.String("codex_request_reason", request))
+	}
+	if d, ok := model.InferenceFailureDiagnostic(err); ok {
+		fields = append(fields, zap.String("model_failure_stage", string(d.Stage)), zap.String("model_failure_kind", string(d.Problem)),
+			zap.Int("model_http_status", d.Status), zap.Bool("model_received_body", d.ReceivedBody),
+			zap.String("model_terminal", d.Terminal()), zap.Duration("model_elapsed", d.Elapsed))
 	}
 	logger.Warn(message, fields...)
 	return timestamp

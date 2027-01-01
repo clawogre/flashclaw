@@ -117,7 +117,7 @@ func (s *CopilotSession) doRequest(ctx context.Context, method, endpoint, auth, 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("GitHub Copilot HTTP request failed")
+		return nil, RedactedInferenceTransportError("GitHub Copilot HTTP request failed", err)
 	}
 	return resp, nil
 }
