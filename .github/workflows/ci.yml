@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   quality:
-    name: Quality
+    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'Quality' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     defaults: &checked-shell
@@ -116,7 +116,7 @@ jobs:
     steps: *race-steps
 
   checks:
-    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
+    name: CI checks
     needs: [quality, race-feishu, race-telegram, race-codex, race-remaining]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
