@@ -61,6 +61,10 @@ func TestInferenceRequestFailureReason(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, model.InferenceRequest, diagnostic.Stage)
 			assert.Zero(t, diagnostic.Status)
+			if tc.cause == context.Canceled {
+				assert.NoError(t, ctx.Err())
+				assert.Equal(t, model.InferenceReadInterrupted, diagnostic.Problem)
+			}
 			var urlErr *url.Error
 			require.ErrorAs(t, err, &urlErr)
 			if tc.cause != nil {
@@ -178,6 +182,8 @@ func TestInferenceRequestReasonScope(t *testing.T) {
 		})
 		_, err := p.Complete(ctx, messages)
 		require.Equal(t, context.Canceled, err)
+		_, observed := model.InferenceFailureDiagnostic(err)
+		assert.False(t, observed)
 		assert.Empty(t, RequestFailureReason(err))
 		recorder.Close()
 		_, attempts := traceAttempts(t, sink.snapshot(), "codex.complete", 1)

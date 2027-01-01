@@ -177,7 +177,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, operation, name string, 
 	generation.OmitWireResponse("gemini_opaque_state", nil)
 	phase := "request"
 	var diagnostic *InferenceDiagnostic
-	defer func() { err = diagnostic.Wrap(err) }()
+	defer func() { err = diagnostic.Wrap(ctx, err) }()
 	defer func() {
 		if err == nil {
 			phase = ""

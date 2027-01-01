@@ -809,7 +809,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		return p.copilotInference.chat(ctx, body, operation, p.name, imageCount, fromTool, validate)
 	}
 	var diagnostic *InferenceDiagnostic
-	defer func() { err = diagnostic.Wrap(err) }()
+	defer func() { err = diagnostic.Wrap(ctx, err) }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {
 		diagnostic = BeginInferenceDiagnostic()

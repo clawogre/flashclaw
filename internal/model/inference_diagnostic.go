@@ -140,8 +140,10 @@ func (e *inferenceDiagnosticError) Error() string { return e.cause.Error() }
 
 func (e *inferenceDiagnosticError) Unwrap() error { return e.cause }
 
-func (d *InferenceDiagnostic) Wrap(err error) error {
-	if d == nil || err == nil || errors.Is(err, context.Canceled) {
+// Wrap preserves caller cancellation. A transport returning context.Canceled
+// while the caller is still active is itself an observed interruption.
+func (d *InferenceDiagnostic) Wrap(caller context.Context, err error) error {
+	if d == nil || err == nil || caller.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		return err
 	}
 	info := *d
@@ -152,7 +154,7 @@ func (d *InferenceDiagnostic) Wrap(err error) error {
 			info.Problem = InferenceTimeout
 		case "dns":
 			info.Problem = InferenceDNS
-		case "connection_closed", "eof":
+		case "connection_closed", "eof", "canceled":
 			info.Problem = InferenceReadInterrupted
 		}
 	} else if (info.Stage == InferenceStream || info.Stage == InferenceBody) && errors.Is(err, context.DeadlineExceeded) {

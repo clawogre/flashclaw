@@ -300,7 +300,7 @@ func TestModelFailureNoticeForCompactionStreamDeadline(t *testing.T) {
 	require.NoError(t, err)
 	d.ObserveTerminal("not-a-known-event-" + private)
 	cause := fmt.Errorf("%s: %w", private, context.DeadlineExceeded)
-	failure := fmt.Errorf("%w: %w", conversation.ErrCompaction, d.Wrap(cause))
+	failure := fmt.Errorf("%w: %w", conversation.ErrCompaction, d.Wrap(t.Context(), cause))
 	require.ErrorIs(t, failure, context.DeadlineExceeded)
 	assert.Empty(t, d.Terminal())
 

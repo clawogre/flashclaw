@@ -502,7 +502,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	var attempt *servicelog.InferenceAttempt
 	var diagnostic *model.InferenceDiagnostic
 	// Keep the diagnostic outside the backend's existing provider-error wrapper.
-	defer func() { err = diagnostic.Wrap(err) }()
+	defer func() { err = diagnostic.Wrap(ctx, err) }()
 	if options.backend != "" {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {

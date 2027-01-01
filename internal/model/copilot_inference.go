@@ -236,7 +236,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 	phase, loss := "request", "no_response"
 	var diagnostic *InferenceDiagnostic
 	var preview []byte
-	defer func() { err = diagnostic.Wrap(err) }()
+	defer func() { err = diagnostic.Wrap(ctx, err) }()
 	defer func() {
 		if err == nil {
 			phase = ""

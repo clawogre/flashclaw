@@ -21,7 +21,7 @@ func describeInferenceFailure(d model.InferenceDiagnostic) string {
 		case model.InferenceDNS:
 			return http + "：域名解析失败。"
 		case model.InferenceReadInterrupted:
-			return http + "：请求阶段连接中断，具体原因尚未确定。"
+			return http + "：请求阶段中断，具体原因尚未确定。"
 		default:
 			return http + "：请求阶段失败，具体原因尚未确定。"
 		}
