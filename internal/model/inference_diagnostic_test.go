@@ -58,8 +58,15 @@ func TestProviderInferenceFailureDiagnostic(t *testing.T) {
 			if stream {
 				tests = append(tests, failureCase{name: "explicit stream failure", wire: backend.failure, status: 200, stage: stage, problem: InferenceExplicitFailure, terminal: backend.terminal})
 			}
-			if backend.name == "google-gemini" {
+			switch backend.name {
+			case "google-gemini":
 				tests = append(tests, failureCase{name: "deadline after finish reason", wire: geminiFinal, readErr: context.DeadlineExceeded, status: 200, stage: stage, problem: InferenceTimeout, terminal: "finishReason"})
+			case copilotResponsesPath:
+				wire := copilotSSE(`{"type":"response.completed","response":{"status":"completed","output":[]}}`)
+				tests = append(tests, failureCase{name: "completed without output", wire: wire, status: 200, stage: stage, problem: InferenceEmpty, terminal: "response.completed"})
+			case copilotMessagesPath:
+				wire := backend.frame + copilotSSE(`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `{"type":"message_stop"}`)
+				tests = append(tests, failureCase{name: "completed without output", wire: wire, status: 200, stage: stage, problem: InferenceEmpty, terminal: "message_stop"})
 			}
 			for _, tc := range tests {
 				t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +110,28 @@ func TestProviderInferenceFailureDiagnostic(t *testing.T) {
 					assert.Equal(t, tc.terminal, d.Terminal())
 				})
 			}
+		})
+	}
+}
+
+func TestCopilotStreamReadLimitDiagnostic(t *testing.T) {
+	// Each CRLF comment occupies 1 KiB on the wire. Scanner strips CR, so
+	// counting only the scanned lines cannot detect the extra byte.
+	atLimit := strings.Repeat(":"+strings.Repeat("x", 1021)+"\r\n", 1<<14)
+	for _, tc := range []struct {
+		name, suffix string
+		want         InferenceProblem
+	}{
+		{name: "EOF at the limit", want: InferenceNoTerminal},
+		{name: "local cap cuts the stream", suffix: ":\r\n", want: InferenceReadLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BeginInferenceDiagnostic()
+			body := io.MultiReader(strings.NewReader(atLimit), strings.NewReader(tc.suffix))
+			c := copilotInference{endpoint: copilotResponsesPath}
+			_, err := c.readStream(body, nil, false, nil, d)
+			require.ErrorIs(t, err, errCopilotStream)
+			assert.Equal(t, tc.want, d.Problem)
 		})
 	}
 }

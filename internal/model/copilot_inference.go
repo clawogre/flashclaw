@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -22,7 +23,10 @@ import (
 	"flashclaw/internal/tracing"
 )
 
-var errCopilotStream = errors.New("invalid or incomplete GitHub Copilot stream")
+var (
+	errCopilotStream          = errors.New("invalid or incomplete GitHub Copilot stream")
+	errCopilotEmptyCompletion = fmt.Errorf("%w: completed without usable output", errCopilotStream)
+)
 
 type copilotInference struct {
 	session                 *CopilotSession
@@ -292,6 +296,9 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, operation, nam
 		if dispatch.Err() != nil {
 			return openAIChoice{}, dispatch.Err()
 		}
+		if errors.Is(err, errCopilotEmptyCompletion) {
+			diagnostic.Mark(InferenceEmpty)
+		}
 		return openAIChoice{}, err
 	}
 	diagnostic.Stage = InferenceValidate
@@ -359,8 +366,9 @@ func copilotValueContains(value any, token string, rejectEscapes bool) bool {
 func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool, attempt *servicelog.InferenceAttempt, diagnostic *InferenceDiagnostic) (openAIChoice, error) {
 	body = diagnostic.TrackBody(body)
 	const streamLimit = 16 << 20
+	limited := &io.LimitedReader{R: body, N: streamLimit + 1}
 	if !unbounded {
-		body = io.LimitReader(body, streamLimit+1)
+		body = limited
 	}
 	reader := NewInferenceLines(body, 4096, 4<<20, unbounded)
 	var data bytes.Buffer
@@ -443,9 +451,14 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		}
 		data.Reset()
 	}
-	if err := reader.Err(); err != nil {
+	switch err := reader.Err(); {
+	case err != nil:
 		diagnostic.ReadError(err)
-	} else {
+	case !unbounded && limited.N == 0:
+		// The scanner strips CR from CRLF, so the line lengths above can
+		// undercount the bytes consumed before the local reader reached EOF.
+		diagnostic.Mark(InferenceReadLimit)
+	default:
 		diagnostic.EndStream()
 	}
 	return openAIChoice{}, errCopilotStream
@@ -499,7 +512,7 @@ func copilotChoice(text string, calls []openAIToolCall) (openAIChoice, error) {
 		choice.FinishReason = json.RawMessage(`"tool_calls"`)
 		choice.Message.ToolCalls, _ = json.Marshal(calls)
 	} else if strings.TrimSpace(text) == "" {
-		return openAIChoice{}, errCopilotStream
+		return openAIChoice{}, errCopilotEmptyCompletion
 	}
 	return choice, nil
 }
