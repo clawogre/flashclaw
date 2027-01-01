@@ -245,6 +245,11 @@ func TestCodexToolContinuationRequestBudget(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 				}
 			}).WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: tc.limit})
+			if tc.wantOutput == "" {
+				circuit := model.NewInferenceCircuit(nil)
+				failCodexCircuitCalls(t, circuit, 10)
+				m.WithInferenceCircuit(circuit)
+			}
 			executions := 0
 			m.tools = followUpTestTool(func(context.Context, string, string) string {
 				executions++
@@ -257,6 +262,8 @@ func TestCodexToolContinuationRequestBudget(t *testing.T) {
 			if tc.wantOutput == "" {
 				require.ErrorIs(t, err, model.ErrChatRequestTooLarge)
 				require.Zero(t, executions)
+				_, err := summaryTestComplete(t.Context(), m)
+				require.ErrorContains(t, err, "模型调用已暂停")
 				require.EqualValues(t, 1, requests.Load())
 				return
 			}

@@ -217,6 +217,9 @@ func (c client) fetchToken(ctx context.Context, form url.Values, previous creden
 	}
 	var token oauthResponse
 	if err := decodeJSONBody(resp.Body, &token); err != nil {
+		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+			return credentials{}, context.Canceled
+		}
 		return credentials{}, errors.New("invalid token response")
 	}
 	if token.Refresh == "" {

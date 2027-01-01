@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -435,16 +436,101 @@ func TestInferenceCircuitDoesNotSuppressToolExecution(t *testing.T) {
 	p := circuitFixtureOpenAI(t, circuit, func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		requests++
+		// A peer trips the circuit while this admitted request is in flight,
+		// before the returned tools go through wire preflight or execution.
+		failCircuitCalls(t, circuit, 1)
 		return copilotFixtureResponse(http.StatusOK, "application/json", fakeOpenAIBatch(fakeOpenAICall("call_1", `{"q":"fixture"}`))), nil
 	})
-	stub := &openAIToolStub{execute: func(context.Context, string, string) string {
-		// A peer trips the circuit while this turn's tool is running.
-		failCircuitCalls(t, circuit, 1)
-		return "fixture tool result"
-	}}
+	stub := new(openAIToolStub)
 	p.tools = stub
 	_, err := p.Complete(t.Context(), circuitFixtureInput)
 	require.ErrorContains(t, err, "模型调用已暂停")
 	assert.Equal(t, []string{`{"q":"fixture"}`}, stub.calls)
 	assert.Equal(t, 1, requests, "the next tool continuation is a new inference attempt")
+}
+
+type circuitBodyReader func([]byte) (int, error)
+
+func (read circuitBodyReader) Read(p []byte) (int, error) { return read(p) }
+
+func TestInferenceCircuitCopilotCredentialRead(t *testing.T) {
+	const catalog = fixtureCopilotOrigin + "/models"
+	for _, tc := range []struct {
+		name, endpoint string
+		readErr        error
+		cancel         bool
+	}{
+		{name: "cancel account read", endpoint: copilotAccountURL, readErr: context.Canceled, cancel: true},
+		{name: "cancel catalog read", endpoint: catalog, readErr: context.Canceled, cancel: true},
+		{name: "transport cancellation", endpoint: copilotAccountURL, readErr: context.Canceled},
+		{name: "read timeout", endpoint: catalog, readErr: context.DeadlineExceeded},
+		{name: "interrupted read", endpoint: catalog, readErr: io.ErrUnexpectedEOF},
+		{name: "malformed JSON", endpoint: catalog, readErr: io.EOF},
+		{name: "malformed JSON with independent cancellation", endpoint: copilotAccountURL, readErr: io.EOF, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			circuit := NewInferenceCircuit(nil)
+			failCircuitCalls(t, circuit, 10)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var control, posts int
+			badReadPending := true
+			const private = "fixture-private-read-data"
+			s := NewCopilotSession(filepath.Join(t.TempDir(), "state"))
+			require.NoError(t, s.saveToken(t.Context(), fixtureCopilotToken))
+			s.client.Transport = copilotTransport(func(req *http.Request) (*http.Response, error) {
+				endpoint := req.URL.String()
+				switch endpoint {
+				case copilotAccountURL, catalog:
+					control++
+					if badReadPending && endpoint == tc.endpoint {
+						badReadPending = false
+						end := circuitBodyReader(func([]byte) (int, error) {
+							if tc.cancel {
+								cancel()
+							}
+							if tc.readErr == io.EOF {
+								return 0, io.EOF
+							}
+							return 0, fmt.Errorf("%s: %w", private, tc.readErr)
+						})
+						body := io.MultiReader(strings.NewReader(`{"private":"`+private), end)
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+					}
+					if endpoint == copilotAccountURL {
+						return copilotFixtureResponse(http.StatusOK, "application/json", fixtureCopilotAccount), nil
+					}
+					return copilotFixtureResponse(http.StatusOK, "application/json", fixtureCopilotCatalog), nil
+				case fixtureCopilotOrigin + copilotResponsesPath:
+					defer req.Body.Close()
+					posts++
+					return copilotFixtureResponse(http.StatusOK, "text/event-stream", copilotSSE(copilotResponsesText(`"fixture answer"`))), nil
+				default:
+					t.Error("unexpected Copilot request")
+					return nil, errors.New("unexpected fixture request")
+				}
+			})
+			p := s.NewModel("gpt-fixture", testPrompt).WithInferenceCircuit(circuit)
+			_, err := p.Complete(ctx, circuitFixtureInput)
+			require.ErrorIs(t, err, ErrCopilotCatalog)
+			assert.NotContains(t, err.Error(), private)
+			assert.Zero(t, posts)
+			before := control
+			if tc.cancel && tc.readErr == context.Canceled {
+				require.ErrorIs(t, err, context.Canceled)
+				got, err := p.Complete(t.Context(), circuitFixtureInput)
+				require.NoError(t, err)
+				assert.Equal(t, "fixture answer", got)
+				assert.Equal(t, before+2, control)
+				assert.Equal(t, 1, posts)
+			} else {
+				assert.NotErrorIs(t, err, context.Canceled)
+				assert.ErrorContains(t, err, "invalid GitHub Copilot JSON response")
+				_, err := p.Complete(t.Context(), circuitFixtureInput)
+				require.ErrorContains(t, err, "模型调用已暂停")
+				assert.Equal(t, before, control, "a refusal must not start credential or catalog reads")
+				assert.Zero(t, posts)
+			}
+		})
+	}
 }

@@ -362,7 +362,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			outputs[i] = functionOutput(id, output)
 			input = append(input, outputs[i])
 		}
-		reserved, err := recoverRoom(encode)
+		encodeContinuation := func() ([]byte, error) {
+			return inference.PrepareContinuation(ctx, func() ([]byte, error) { return recoverRoom(encode) })
+		}
+		reserved, err := encodeContinuation()
 		if err != nil {
 			return "", err
 		}
@@ -425,7 +428,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
 		if len(retrieved) != 0 {
-			reserved, err = recoverRoom(encode)
+			reserved, err = encodeContinuation()
 			if err != nil {
 				return "", err
 			}

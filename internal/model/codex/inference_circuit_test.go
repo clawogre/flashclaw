@@ -3,12 +3,15 @@ package codex
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,4 +80,84 @@ func TestInferenceCircuitAcrossCodexEndpoints(t *testing.T) {
 	}
 	assert.Equal(t, 3, proxyCalls)
 	assert.Equal(t, 1, oauthCalls)
+}
+
+func failCodexCircuitCalls(t *testing.T, circuit *model.InferenceCircuit, n int) {
+	t.Helper()
+	cause := errors.New("fixture preparation error")
+	for range n {
+		seq := circuit.Sequence()
+		require.NoError(t, seq.Begin(t.Context()))
+		require.ErrorIs(t, seq.Finish(t.Context(), cause), cause)
+	}
+}
+
+func TestInferenceCircuitCodexCredentialRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		cancel  bool
+	}{
+		{name: "caller cancellation", readErr: context.Canceled, cancel: true},
+		{name: "transport cancellation", readErr: context.Canceled},
+		{name: "read timeout", readErr: context.DeadlineExceeded},
+		{name: "interrupted read", readErr: io.ErrUnexpectedEOF},
+		{name: "malformed JSON", readErr: io.EOF},
+		{name: "malformed JSON with independent cancellation", readErr: io.EOF, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			circuit := model.NewInferenceCircuit(nil)
+			failCodexCircuitCalls(t, circuit, 10)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var refreshes, posts int
+			const private = "fixture-private-read-data"
+			p := syntheticCodex(t, true, nil).WithInferenceCircuit(circuit)
+			p.session.client.http.Transport = summaryTransport(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				assert.Equal(t, "/oauth/token", req.URL.Path)
+				refreshes++
+				end := traceBodyReader(func([]byte) (int, error) {
+					if tc.cancel {
+						cancel()
+					}
+					if tc.readErr == io.EOF {
+						return 0, io.EOF
+					}
+					return 0, fmt.Errorf("%s: %w", private, tc.readErr)
+				})
+				body := io.MultiReader(strings.NewReader(`{"access_token":"`+private), end)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+			})
+			p.inference.http.Transport = summaryTransport(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				posts++
+				w := httptest.NewRecorder()
+				emitCompletion(w, followUpTestAnswer("fixture answer"))
+				return w.Result(), nil
+			})
+			_, err := summaryTestComplete(ctx, p)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), private)
+			assert.Equal(t, 1, refreshes)
+			assert.Zero(t, posts, "failed credential preparation must not send inference")
+			if tc.cancel && tc.readErr == context.Canceled {
+				require.ErrorIs(t, err, context.Canceled)
+				// The caller can try again after credentials are made available.
+				cred := credentials{Access: testAccess, Refresh: testRefresh, Account: testAccount, Expires: time.Now().Add(time.Hour)}
+				require.NoError(t, writePrivate(filepath.Join(p.session.state, tokenFile), cred))
+				got, err := summaryTestComplete(t.Context(), p)
+				require.NoError(t, err)
+				assert.Equal(t, "fixture answer", got)
+				assert.Equal(t, 1, posts)
+			} else {
+				assert.NotErrorIs(t, err, context.Canceled)
+				assert.ErrorContains(t, err, "invalid token response")
+				_, err := summaryTestComplete(t.Context(), p)
+				require.ErrorContains(t, err, "模型调用已暂停")
+				assert.Zero(t, posts)
+			}
+			assert.Equal(t, 1, refreshes)
+		})
+	}
 }

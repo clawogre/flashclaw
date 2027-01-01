@@ -358,23 +358,52 @@ func TestOpenAIRejectsDuplicateIDsFromEarlierBatches(t *testing.T) {
 const fixtureChatLimit = 1 << 20
 
 func TestOpenAIToolRequestAndResponseSizeCaps(t *testing.T) {
+	continuationInput := strings.Repeat("x", fixtureChatLimit/2)
+	continuationResponse := fakeOpenAIBatch(fakeOpenAICall("call_1", `{"q":"`+strings.Repeat("a", fixtureChatLimit/2)+`"}`))
 	for _, tt := range []struct {
 		name, history, response, wantErr string
-		wantPosts                        int
+		wantPosts, priorFailures         int
 	}{
-		{"initial request", strings.Repeat("x", fixtureChatLimit), finalOpenAIResponse, ErrChatRequestTooLarge.Error(), 0},
-		{"continuation preflight", strings.Repeat("x", fixtureChatLimit/2), fakeOpenAIBatch(fakeOpenAICall("call_1", `{"q":"`+strings.Repeat("a", fixtureChatLimit/2)+`"}`)), ErrChatRequestTooLarge.Error(), 1},
-		{"oversized response", "", fakeOpenAIBatch(fakeOpenAICall("call_1", `{}`)) + strings.Repeat(" ", maxResponseBytes), "model response exceeds size limit", 1},
+		{"initial request", strings.Repeat("x", fixtureChatLimit), finalOpenAIResponse, ErrChatRequestTooLarge.Error(), 0, 0},
+		{"continuation preflight", continuationInput, continuationResponse, ErrChatRequestTooLarge.Error(), 1, 10},
+		{"continuation preflight counted once", continuationInput, continuationResponse, ErrChatRequestTooLarge.Error(), 1, 9},
+		{"oversized response", "", fakeOpenAIBatch(fakeOpenAICall("call_1", `{}`)) + strings.Repeat(" ", maxResponseBytes), "model response exceeds size limit", 1, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p, requests := newMockOpenAI(t, func(int, openAIRequest) string { return tt.response })
+			p, requests := newMockOpenAI(t, func(i int, _ openAIRequest) string {
+				if i == 0 {
+					return tt.response
+				}
+				return finalOpenAIResponse
+			})
 			stub := &openAIToolStub{}
 			p.WithImageRequestBudget(ImageRequestBudget{MaxBytes: fixtureChatLimit})
 			p.tools = stub
-			got, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: tt.history}})
+			var circuit *InferenceCircuit
+			if tt.priorFailures != 0 {
+				circuit = NewInferenceCircuit(nil)
+				failCircuitCalls(t, circuit, tt.priorFailures)
+				p.WithInferenceCircuit(circuit)
+			}
+			ctx := t.Context()
+			got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: tt.history}})
 			if got != "" || err == nil || err.Error() != tt.wantErr || len(stub.calls) != 0 || int(requests.Load()) != tt.wantPosts {
 				t.Fatalf("reply = %q, err = %v, calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
 			}
+			if circuit == nil {
+				return
+			}
+			require.ErrorIs(t, err, ErrChatRequestTooLarge)
+			wantPosts := tt.wantPosts
+			if tt.priorFailures == 9 {
+				_, err = p.Complete(ctx, circuitFixtureInput)
+				require.NoError(t, err, "the preflight failure takes the count to 10, not 11")
+				wantPosts++
+				failCircuitCalls(t, circuit, 1)
+			}
+			_, err = p.Complete(ctx, circuitFixtureInput)
+			require.ErrorContains(t, err, "模型调用已暂停")
+			assert.EqualValues(t, wantPosts, requests.Load())
 		})
 	}
 }

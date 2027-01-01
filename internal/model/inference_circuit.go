@@ -167,6 +167,17 @@ func (s *InferenceSequence) Begin(ctx context.Context) error {
 	return err
 }
 
+// PrepareContinuation settles failed wire preflight for the next request. It
+// must run even with an open circuit: the preceding response already allowed
+// the tools, and only admission for the next inference can be refused. A
+// successful preflight neither sends nor settles that next inference.
+func (s *InferenceSequence) PrepareContinuation(ctx context.Context, encode func() ([]byte, error)) ([]byte, error) {
+	preflight := s.circuit.Sequence()
+	_ = preflight.Begin(ctx) // Observe failures only while the circuit is accepting work.
+	body, err := encode()
+	return body, preflight.Finish(ctx, err)
+}
+
 // Finish settles the active attempt exactly once. A second call on function
 // exit is harmless, letting early returns share the same accounting path.
 func (s *InferenceSequence) Finish(ctx context.Context, err error) error {
@@ -186,10 +197,11 @@ func (s *InferenceSequence) Finish(ctx context.Context, err error) error {
 }
 
 func isModelPreparationFailure(ctx context.Context, err error) bool {
-	// A nested summary already owns its failure (or did not need a model).
-	// There is no inference to settle for an empty/ineligible timer batch.
-	return !errors.Is(err, conversation.ErrCompaction) && !errors.Is(err, conversation.ErrTickerNoEvents) &&
-		!errors.Is(err, conversation.ErrTickerRequestRoom) && !inferenceCallerCanceled(ctx, err)
+	// A nested summary owns its own result. History failures and wakes
+	// without a usable timer batch are not model preparation failures.
+	return !errors.Is(err, conversation.ErrCompaction) && !errors.Is(err, conversation.ErrHistory) &&
+		!errors.Is(err, conversation.ErrTickerNoEvents) && !errors.Is(err, conversation.ErrTickerRequestRoom) &&
+		!inferenceCallerCanceled(ctx, err)
 }
 
 func inferenceCallerCanceled(ctx context.Context, err error) bool {

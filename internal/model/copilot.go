@@ -141,9 +141,13 @@ func (e copilotHTTPError) Error() string {
 
 func decodeCopilotJSON(body io.Reader, out any) error {
 	const limit = 4 << 20
+	const invalid = "invalid GitHub Copilot JSON response"
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
-	if err != nil || len(data) > limit || bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
-		return errors.New("invalid GitHub Copilot JSON response")
+	if err != nil {
+		return RedactedInferenceTransportError(invalid, err)
+	}
+	if len(data) > limit || bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
+		return errors.New(invalid)
 	}
 	return nil
 }
@@ -154,7 +158,13 @@ func (s *CopilotSession) get(ctx context.Context, endpoint, auth string, out any
 		return err
 	}
 	defer resp.Body.Close()
-	return decodeCopilotJSON(resp.Body, out)
+	err = decodeCopilotJSON(resp.Body, out)
+	// Do not turn an independently malformed response or a cancellation
+	// from a live transport into a caller cancellation.
+	if ctx.Err() == context.Canceled && InferenceTransportReason(err) == "canceled" {
+		return context.Canceled
+	}
+	return err
 }
 
 func (s *CopilotSession) deviceForm(ctx context.Context, path string, form url.Values, out any) error {

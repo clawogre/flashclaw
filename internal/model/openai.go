@@ -331,7 +331,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", err
 		}
 		if len(calls) != 0 {
-			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, allowed, choice, &ids, &imageParts, encode)
+			encodeContinuation := func(serialize func() ([]byte, error)) ([]byte, error) {
+				return inference.PrepareContinuation(ctx, func() ([]byte, error) { return encode(serialize) })
+			}
+			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, allowed, choice, &ids, &imageParts, encodeContinuation)
 			if err != nil {
 				return "", err
 			}
